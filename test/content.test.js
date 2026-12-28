@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BOT_NAMES, TIPS, DEPTHS, REACTIONS, BOT_SAYS, callout, coachLine } from '../js/content.js';
+import { BOT_NAMES, TIPS, DEPTHS, REACTIONS, BOT_SAYS, callout, coachLine, SIGHTINGS, awardLine } from '../js/content.js';
 
-const TYPES = ['boom', 'lead', 'half', 'close', 'cleared', 'win', 'left', 'joined'];
+const TYPES = ['boom', 'lead', 'half', 'close', 'cleared', 'win', 'left', 'joined', 'matchpoint'];
 const LONG = 'Steel Bridge';
 const IDS = Array.from({ length: 40 }, (_, i) => `p${i}${'abcdefgh'[i % 8]}`);
 
@@ -110,6 +110,66 @@ test('coachLine: tolerates junk and unknown kinds', () => {
     const s = coachLine(e);
     assert.equal(typeof s, 'string');
     assert.ok(s.length > 0);
+  }
+});
+
+test('matchpoint: names the player, three variants', () => {
+  const seen = new Set(IDS.map((id) => callout({ type: 'matchpoint', id }, () => 'Ann')));
+  assert.ok(seen.size >= 3, `${seen.size}`);
+  for (const s of seen) assert.match(s, /^Ann .*\.$|^One more win and Ann takes it\.$/);
+});
+
+test('sightings: 5 entries in level order, one short plain sentence each', () => {
+  assert.equal(SIGHTINGS.length, 5);
+  assert.deepEqual(SIGHTINGS.map((s) => s.name), ['Orca', 'Giant Pacific octopus', 'Sperm whale', 'Lost diver', 'Leviathan']);
+  for (const s of SIGHTINGS) {
+    assert.equal(typeof s.line, 'string');
+    assert.ok(s.line.length <= 70, `${s.line} (${s.line.length})`);
+    assert.match(s.line, /[.!?]$/);
+    assert.equal((s.line.match(/[.!?]/g) || []).length, 1, s.line);
+    assert.doesNotMatch(s.line, /—/);
+    assert.doesNotMatch(s.line, /\p{Extended_Pictographic}/u);
+  }
+});
+
+test('awardLine: every kind has a title up to 16 and a line up to 60', () => {
+  const kinds = ['untouched', 'sprint', 'photo', 'boom', 'steady', 'stubborn', 'deep', 'diver'];
+  const values = [0, 1, 2, 4, 12, 67000, 90, 999999, 1e300];
+  for (const kind of kinds) {
+    for (const v of values) {
+      const a = awardLine(kind, v);
+      assert.ok(a.title.length >= 1 && a.title.length <= 16, `${kind} title: ${a.title}`);
+      assert.ok(a.line.length >= 1 && a.line.length <= 60, `${kind} ${v}: ${a.line}`);
+      assert.match(a.line, /[.!?]$/);
+      assert.doesNotMatch(a.line, /—/);
+      assert.doesNotMatch(a.line, /\p{Extended_Pictographic}/u);
+    }
+  }
+});
+
+test('awardLine: sprint formats ms like 1:07', () => {
+  assert.match(awardLine('sprint', 67000).line, /1:07/);
+  assert.match(awardLine('sprint', 5000).line, /0:05/);
+});
+
+test('awardLine: steady carries booms per race, stubborn counts attempts', () => {
+  assert.match(awardLine('steady', 1.33).line, /1\.3 a race/);
+  assert.match(awardLine('steady', 0).line, / 0 a race/);
+  assert.match(awardLine('stubborn', 5).line, /^5 attempts/);
+});
+
+test('awardLine: junk values and unknown kinds never throw and stay short', () => {
+  const junk = [null, undefined, NaN, -5, '12', 'x', {}, [], Symbol('s'), Infinity];
+  for (const kind of ['untouched', 'sprint', 'photo', 'boom', 'steady', 'stubborn', 'deep', 'diver']) {
+    for (const v of junk) {
+      const a = awardLine(kind, v);
+      assert.ok(a.title.length <= 16 && a.line.length <= 60, `${kind} ${String(v)}`);
+    }
+  }
+  for (const kind of [undefined, null, '__proto__', 'constructor', 'nope']) {
+    const a = awardLine(kind, 3);
+    assert.equal(typeof a.title, 'string');
+    assert.ok(a.title.length <= 16 && a.line.length <= 60 && a.line.length > 0);
   }
 });
 

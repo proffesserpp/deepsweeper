@@ -2,14 +2,14 @@
 // moves on screen; only what lies below it shifts when the eye drifts, so nothing slides under a click.
 import * as THREE from '../vendor/three.module.min.js';
 import { SIZES } from './board.js';
-import { tileGeometry, ledgeGeometry, mineGeometry, poleGeometry, clothGeometry, depthShapes } from './models.js';
+import { tileGeometry, ledgeGeometry, mineGeometry, poleGeometry, clothGeometry, depthShapes, rareShape } from './models.js';
 import { drawFlag } from './flags.js';
 
 const MAX = Math.max(...Object.values(SIZES).map(s => s.w * s.h)), SIDE = 32; // SIDE: height map, board plus a border
 const BASE = 1.7;                                               // how far the columns under the tiles reach down
 const SINK = [BASE, 1.02, .82, .65, .52, .42, .35, .3, .26];    // ledge depth by number, a 0 is open to the bottom
 const EDGE = .18;                                               // free space around the board, in tiles
-const FLOOR = -34, FLAG = .9;
+const FLOOR = -34, FLAG = .9, ZOOM = 2.4;
 const DIVE = 2.4, FADE = .8, HOLD = .9;                          // seconds: the descent, a plain change of depth, open water before the board rises
 
 // Five depths, keyed by the uniform they set. uGlint is daylight, uGlow the light of living things, uDay the tint on the tiles.
@@ -41,7 +41,12 @@ const LIFE = [null, [
   { name: 'arches', at: [.55, -.6, -26, .3, 1.35], lamp: 8 }, { name: 'arches', at: [-.75, .8, -29, 2.6, 1.2] },
   { name: 'sturgeon', lap: 80, y: -17, size: 1.35, head: 13, far: 15, sway: [-.045, .24, .9], lamp: 9 },
 ]];
-const LAMPS = 6, STIRS = 3;                                      // must match the shaders
+// The rare one of each depth, once under the whole board: longest side, sway, beat, and how much light it gets.
+const CROSS = 9, RARE = [null,
+  { size: 21, sway: [-.03, .25, 1.6], lit: 5 }, { size: 17, sway: [-.06, .5, 1.5], beat: 1.7, lit: 5 }, { size: 24, sway: [-.025, .2, 1], lit: 7 },
+  { size: 19, sway: [-.02, .5, 1.8], lit: 7 }, { size: 36, sway: [-.04, .22, 1.3], lit: 7 },
+];
+const LAMPS = 7, STIRS = 3;                                      // must match the shaders
 
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const lerp = (a, b, k) => a + (b - a) * k;
@@ -94,7 +99,7 @@ void main() {
 }`;
 const SOLID_FRAG = `
 uniform sampler2D uTops, uMap; uniform vec2 uGrid; uniform vec3 uSun, uWater, uGlint, uEdge, uMine, uClear; uniform vec4 uBoom, uWave, uHeart;
-uniform vec3 uDay, uGlow, uLamp; uniform float uMurk, uFly, uT, uAlive, uFlow, uSky, uAway, uShine, uRim;
+uniform vec3 uDay, uGlow, uLamp; uniform float uMurk, uFly, uT, uAlive, uFlow, uSky, uAway, uShine, uRim; uniform vec3 uRare; uniform vec2 uReach;
 varying vec3 vP, vN, vC; varying vec2 vUv2; varying float vFade;
 #ifdef SEA
   varying float vGlow;
@@ -141,7 +146,10 @@ void main() {
   float a = 1.;
   #ifdef BOARD
     // living light from below finds the walls of the holes
-    if (wall > .01 && uAlive + uFlow > .001) col += uGlow * wall * smoothstep(.15, -1.5, vP.y) * (1. - uFly) * (uAlive * .045 + uFlow * .03 + min(stir(vP.xz), 1.) * .22);
+    if (wall > .01 && uAlive + uFlow + uRare.z > .001) {
+      vec2 q = vP.xz - uRare.xy; // the rare one lights the gaps it passes under
+      col += uGlow * wall * smoothstep(.15, -1.5, vP.y) * (1. - uFly) * (uAlive * .045 + uFlow * .03 + min(stir(vP.xz), 1.) * .22 + uRare.z * exp(-dot(q * q, uReach)));
+    }
   #endif
   #ifdef SEA
     // its own light: on its skin, then the glowing parts themselves, which the murk hardly dims
@@ -173,7 +181,7 @@ void main() {
 
 const WATER_VERT = 'varying vec2 vP; void main() { vec4 w = modelMatrix * vec4(position, 1.); vP = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }';
 const WATER_FRAG = `
-uniform float uT, uDrift, uSky, uMist, uFlow, uRush, uFall; uniform vec2 uSpan, uUnder; uniform vec3 uWater, uAbyss, uGlint, uGlow, uLampC[6]; uniform vec4 uLamps[6]; varying vec2 vP;
+uniform float uT, uDrift, uSky, uMist, uFlow, uRush, uFall; uniform vec2 uSpan, uUnder; uniform vec3 uWater, uAbyss, uGlint, uGlow, uLampC[7]; uniform vec4 uLamps[7]; varying vec2 vP;
 ${NOISE}
 ${WEB}
 ${STIR}
@@ -186,7 +194,7 @@ void main() {
   float fog = sin(vP.x * .1 + sin(vP.y * .09 + uDrift * .06) * 1.7) * sin(vP.y * .11 + sin(vP.x * .07 - uDrift * .05) * 1.9);
   c += uGlow * uMist * (.25 + smoothstep(-.3, 1., fog)) * (1. + uFlow * .8);
   c += uGlow * stir(vP * .6) * .05;
-  for (int i = 0; i < 6; i++) if (uLamps[i].w > 0.) { vec2 d = vP - uLamps[i].xy; float r = dot(d, d) * uLamps[i].z; c += uLampC[i] * uLamps[i].w * exp(-r) / (1. + r * 4.); }
+  for (int i = 0; i < 7; i++) if (uLamps[i].w > 0.) { vec2 d = vP - uLamps[i].xy; float r = dot(d, d) * uLamps[i].z; c += uLampC[i] * uLamps[i].w * exp(-r) / (1. + r * 4.); }
   // falling: layers of water open up from the point right below the eye
   if (uRush > .001) for (int i = 0; i < 3; i++) {
     float f = fract(uFall * .8 + float(i) / 3.);
@@ -326,7 +334,7 @@ export function createRenderer(canvas) {
     uT: { value: 0 }, uTops: { value: topsTex }, uGrid: { value: new THREE.Vector2(1, 1) }, uSun: { value: new THREE.Vector3(-.42, 1, -.55).normalize() },
     uMine: { value: C.mine }, uClear: { value: C.clear },
     uBoom: { value: new THREE.Vector4(0, 0, 0, 0) }, uWave: { value: new THREE.Vector4(0, 0, 0, 0) }, uFly: { value: 0 }, uSpan: { value: new THREE.Vector2(10, 10) },
-    uPx: { value: 30 }, uEye: { value: 40 }, uDrift: { value: 0 }, uFlow: { value: 0 }, uRush: { value: 0 }, uFall: { value: 0 }, uUnder: { value: new THREE.Vector2() }, uAway: { value: 0 },
+    uPx: { value: 30 }, uEye: { value: 40 }, uDrift: { value: 0 }, uFlow: { value: 0 }, uRush: { value: 0 }, uFall: { value: 0 }, uUnder: { value: new THREE.Vector2() }, uAway: { value: 0 }, uRare: { value: new THREE.Vector3() }, uReach: { value: new THREE.Vector2() },
     uStir: { value: Array.from({ length: STIRS }, () => new THREE.Vector4()) },
     uLamps: { value: Array.from({ length: LAMPS }, () => new THREE.Vector4()) }, uLampC: { value: Array.from({ length: LAMPS }, () => new THREE.Color()) },
   };
@@ -402,20 +410,20 @@ export function createRenderer(canvas) {
   }
   const haloOf = uniforms => new THREE.ShaderMaterial({ uniforms, vertexShader: HALO_VERT, fragmentShader: HALO_FRAG, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
   const seas = []; // the meshes of each depth, built on the first visit and kept
-  const seaOf = level => seas[level] ??= LIFE[level].map((life, n) => {
-    const { geometry } = depthShapes(level).find(s => s.name === life.name);
+  const seaOf = level => seas[level] ??= LIFE[level].map((life, n) => creature(depthShapes(level).find(s => s.name === life.name), life, 16 - n * 3));
+  function creature({ name, geometry }, life, salt, more) {
     if (!lit.has(geometry)) lit.set(geometry, lightsOf(geometry));
     const lights = lit.get(geometry);
-    const own = { uMurk: U.uHaze, uSway: { value: new THREE.Vector3(...life.sway || [0, 0, 0]) }, uHeart: { value: new THREE.Vector4() }, uLamp: { value: lights?.tone || C.text }, uShine: { value: 1 }, uRim: { value: life.rim || 0 } };
+    const own = { uMurk: U.uHaze, uSway: { value: new THREE.Vector3(...life.sway || [0, 0, 0]) }, uHeart: { value: new THREE.Vector4() }, uLamp: { value: lights?.tone || C.text }, uShine: { value: 1 }, uRim: { value: life.rim || 0 }, ...more };
     const mat = solid(0, { SEA: '' }, own); mat.transparent = true;
-    const m = add('Deep-' + life.name, new THREE.Mesh(geometry, mat));
+    const m = add('Deep-' + name, new THREE.Mesh(geometry, mat));
     if (lights) {
       const halo = new THREE.Points(lights.halo, haloOf(mat.uniforms));
       halo.name = 'Halo'; halo.frustumCulled = false; halo.renderOrder = 1; m.add(halo);
     }
-    m.userData = { life, lights, salt: 16 - n * 3 }; m.visible = false;
+    m.userData = { life, lights, salt }; m.visible = false;
     return m;
-  });
+  }
   const marks = markSheet(8, { uAbyss: U.uAbyss });
   add('Marks', marks.mesh, 3);
 
@@ -445,30 +453,53 @@ export function createRenderer(canvas) {
       if (!calm) from[i] = Y[i] = -11;
       start[i] = time + (calm ? 0 : .3 * Math.hypot(X[i] - X[o], Z[i] - Z[o]) / Math.hypot(cols, rows) + .06 * chance(i, 1));
     }
-    roseAt = rise ? time : -9;
+    roseAt = rise ? time : -9; if (rise) setZoom(1);
     if (rise && diving && diveAt >= 0 && time - diveAt < .05) holdBoard();
     wake(1.2);
   }
 
   // ---------- where things are on screen ----------
   let W = 1, H = 1, tile = 30, midX = 0, midY = 0, eyeH = 40, eyeX = 0, eyeZ = 0, aimX = 0, aimZ = 0, driftX = 0, driftZ = 0, insets = null;
+  // zoom: tile, midX and midY are what is on screen, fit, baseX and baseY the whole board. pan: the board point in the middle, goal: where zoom eases to
+  let mag = 1, goal = 0, panX = 0, panZ = 0, fit = 30, baseX = 0, baseY = 0;
+  const snap = n => Math.round(n * renderer.getPixelRatio()) / renderer.getPixelRatio();
   function layout() {
     const l = insets?.left || 0, r = insets?.right || 0, t = insets?.top || 0, b = insets?.bottom || 0;
     const wide = W - l - r > H - t - b;
     if (board) {
+      if (wide !== turned) [panX, panZ] = wide ? [panZ, -panX] : [-panZ, panX]; // the same tile stays in the middle
       turned = wide; cols = turned ? board.h : board.w; rows = turned ? board.w : board.h;
       for (let i = 0; i < cells; i++) { X[i] = colOf(i) - (cols - 1) / 2; Z[i] = rowOf(i) - (rows - 1) / 2; }
       tops.fill(-20); U.uGrid.value.set(cols, rows);
     } else if (wide) { cols = 18; rows = 12; } else { cols = 12; rows = 18; }
-    const snap = n => Math.round(n * renderer.getPixelRatio()) / renderer.getPixelRatio();
-    tile = Math.max(4, Math.min((W - l - r) / (cols + EDGE * 2), (H - t - b) / (rows + EDGE * 2)));
-    tile = Math.floor(tile * renderer.getPixelRatio()) / renderer.getPixelRatio(); // whole pixels: every gap equally wide
-    midX = snap(l + (W - l - r) / 2); midY = snap(t + (H - t - b) / 2);
-    const sx = W / 2 / tile, sz = H / 2 / tile;
+    fit = Math.max(4, Math.min((W - l - r) / (cols + EDGE * 2), (H - t - b) / (rows + EDGE * 2)));
+    fit = Math.floor(fit * renderer.getPixelRatio()) / renderer.getPixelRatio(); // whole pixels: every gap equally wide
+    baseX = snap(l + (W - l - r) / 2); baseY = snap(t + (H - t - b) / 2);
+    const sx = W / 2 / fit, sz = H / 2 / fit;
     U.uSpan.value.set(sx, sz);
-    U.uPx.value = tile * renderer.getPixelRatio(); snowU.uHalf.value.set(W, H).multiplyScalar(renderer.getPixelRatio() / 2);
+    zoomTo(mag); snowU.uHalf.value.set(W, H).multiplyScalar(renderer.getPixelRatio() / 2);
     water.scale.set(sx * 9, 1, sz * 9);
     wake(.1);
+  }
+  // a crop of the same picture: the eye stays, so every line of sight does too. The board always covers the place it fills at 1.
+  function zoomTo(m, x = panX, z = panZ) {
+    const free = (1 - 1 / m) / 2;
+    mag = m; tile = fit * m; U.uPx.value = tile * renderer.getPixelRatio();
+    panX = clamp(x, -cols * free, cols * free); panZ = clamp(z, -rows * free, rows * free);
+    midX = snap(baseX - panX * tile); midY = snap(baseY - panZ * tile);
+  }
+  function zoomBy(factor, clientX, clientY) {
+    if (!(factor > 0)) return;
+    const box = canvas.getBoundingClientRect(), m = clamp(mag * factor, 1, ZOOM), k = 1 / tile - 1 / (fit * m);
+    goal = 0; zoomTo(m, panX + (clientX - box.left - baseX) * k, panZ + (clientY - box.top - baseY) * k);
+  }
+  const panBy = (dx, dy) => zoomTo(mag, panX - dx / tile, panZ - dy / tile);
+  function setZoom(m) { goal = clamp(+m || 1, 1, ZOOM); if (calmQuery.matches) zoomTo(goal); }
+  function glide(dt, cursor) {
+    if (goal) { const m = lerp(goal, mag, Math.exp(-dt * 9)); if (Math.abs(m - goal) < .002) { zoomTo(goal); goal = 0; } else zoomTo(m); }
+    if (cursor < 0 || cursor >= cells || mag === 1) return;
+    const k = calm ? 1 : 1 - Math.exp(-dt * 10), pull = (v, pan, n) => { const room = Math.max(n / 2 / mag - 1, 0); return lerp(pan, clamp(pan, v - room, v + room), k); };
+    zoomTo(mag, pull(X[cursor], panX, cols), pull(Z[cursor], panZ, rows)); // the keyboard cursor stays in sight, with half a tile around it
   }
   function resize(to) {
     if (to) insets = to;
@@ -680,7 +711,7 @@ export function createRenderer(canvas) {
     level = clamp(Math.round(level) || 1, 1, 5);
     dive &&= !calmQuery.matches;
     if (level === depth && !dive) return;
-    depth = level; seaOf(level);
+    depth = level; seaOf(level); (window.requestIdleCallback || setTimeout)(() => gone || rareOf(level)); // built ahead, so a sighting never costs a frame
     KEYS.forEach((k, n) => { const v = U[k].value; if (v.isColor) was[n].copy(v); else was[n] = v; });
     diveAt = time; diving = dive; swapped = false;
     if (dive && time - roseAt < .05) holdBoard(); // the board was set a moment ago: it rises after the fall too
@@ -697,7 +728,7 @@ export function createRenderer(canvas) {
       const u = U[KEYS[n]];
       if (to[n].isColor) u.value.lerpColors(was[n], to[n], blend); else u.value = lerp(was[n], to[n], blend);
     }
-    if (k >= .5 && !swapped) { for (const m of seas[shown]) m.visible = false; shown = depth; cameAt = diveAt; swapped = true; }
+    if (k >= .5 && !swapped) { for (const m of seas[shown]) m.visible = false; shown = depth; cameAt = diveAt; swapped = true; if (rare !== rares[depth]) leave(); }
     const half = k < .5 ? k * 2 : 2 - k * 2; // the old ones rise past and are gone halfway, then the new ones come up out of the dark
     U.uAway.value = smooth(half); hoist = !diving ? 0 : k < .5 ? 9 * half * half : -11 * half * half;
     if (diving) { U.uRush.value = Math.sin(k * Math.PI) ** 2; U.uFall.value += dt * U.uRush.value * 1.3; }
@@ -738,6 +769,36 @@ export function createRenderer(canvas) {
     while (lamps < LAMPS) U.uLamps.value[lamps++].w = 0;
   }
 
+  // ---------- something rare ----------
+  const rares = []; // one mesh per depth, kept
+  let rare = null, rareAt = 0, aside = 0;
+  const rareOf = level => rares[level] ??= creature(rareShape(level), RARE[level], 0, { uMurk: { value: .05 }, uLamp: U.uGlow, uRim: { value: .5 }, uAway: { value: 0 } });
+  function leave() { if (rare) rare.visible = false; rare = null; U.uRare.value.z = 0; }
+  function sighting(level) {
+    const next = rareOf(clamp(Math.round(level) || 1, 1, 5));
+    if (rare === next) return; // already on its way
+    leave(); rare = next; rareAt = time; aside = cols > rows ? panZ : panX; // under the part of the board I am zoomed in on
+  }
+  function drawRare() {
+    if (!rare) return;
+    const t = time - rareAt, k = t / CROSS;
+    if (k >= 1) return leave();
+    const { x: sx, y: sz } = U.uSpan.value, wide = sx > sz, { min, max } = rare.geometry.boundingBox, u = rare.material.uniforms, { life } = rare.userData, big = eyeH / 47;
+    const size = life.size / Math.max(max.x - min.x, max.z - min.z) * big, y = -BASE - 1 - max.y * size, deep = (eyeH - y) / eyeH; // just clear of the columns
+    // x, z: where it is on screen, in tiles, then the same spot further down the line of sight
+    const go = calm ? 0 : (k * 2 - 1) * (Math.max(sx, sz) + max.x * size + Math.abs(wide ? W / 2 - baseX : H / 2 - baseY) / fit), side = aside + (calm ? 0 : Math.sin(k * 5) * .8);
+    const x = wide ? go : side, z = wide ? side : go, px = eyeX + (x - eyeX) * deep, pz = eyeZ + (z - eyeZ) * deep;
+    const here = (calm ? smooth(clamp(Math.min(t, CROSS - t) / 1.2, 0, 1)) : 1) * (1 - U.uAway.value), beat = life.beat && !calm ? Math.sin(t * life.beat) : 0;
+    rare.visible = true; u.uAway.value = 1 - here;
+    rare.position.set(px, y + hoist, pz);
+    rare.rotation.set(calm ? 0 : Math.sin(t * 1.3) * .07, (wide ? 0 : -Math.PI / 2) - (calm ? 0 : Math.cos(k * 5) * .07), 0);
+    rare.scale.set(1 + beat * .07, 1, 1 - beat * .1).multiplyScalar(size);
+    u.uHeart.value.set(px, y + 7 * big, pz, life.lit * here);
+    const s = (eyeH - FLOOR) / (eyeH - y), r = life.size * .5 * big, l = life.size * .4 * big, w = (max.z - min.z) * size * .5;
+    U.uLamps.value[LAMPS - 1].set(eyeX + (px - eyeX) * s, eyeZ + (pz - eyeZ) * s, 1 / (r * r), .12 * here); U.uLampC.value[LAMPS - 1].copy(U.uGlow.value); // it stands out against its own light
+    U.uRare.value.set(x, z, .3 * here); U.uReach.value.set(1 / (wide ? l * l : w * w), 1 / (wide ? w * w : l * l));
+  }
+
   // quick clean opens: the water runs a little faster and brighter, and every open sends a ring of light through it
   function drawFlow(dt, flow) {
     flowing += (clamp(+flow || 0, 0, 1) - flowing) * (1 - Math.exp(-dt * 3));
@@ -753,8 +814,8 @@ export function createRenderer(canvas) {
     dt = clamp(dt || 0, 0, .1);
     calm = calmQuery.matches;
     time += dt; U.uT.value = calm ? 20 : time;
-    aim(dt); changeDepth(dt); drawFlow(dt, flow); drawDeep();
-    water.material = U.uAlive.value + U.uRush.value + flowing > .01 ? living : plain;
+    glide(dt, cursor); aim(dt); changeDepth(dt); drawFlow(dt, flow); drawDeep(); drawRare();
+    water.material = rare || U.uAlive.value + U.uRush.value + flowing > .01 ? living : plain;
     snowGeo.setDrawRange(0, SNOW + Math.round(GLOWING * Math.min(1, U.uAlive.value + U.uRush.value)));
     const since = time - boomAt, blast = boomAt >= 0;
     U.uFly.value = blast && !calm ? clamp(since * 8, 0, 1) : 0;
@@ -785,11 +846,11 @@ export function createRenderer(canvas) {
   window.scene = scene; window.__renderer__ = renderer; window.__THREE_CAMERA__ = camera;
 
   return {
-    setBoard, setDepth, onEvent, draw, resize, pick, move, rectOf,
+    setBoard, setDepth, sighting, onEvent, draw, resize, pick, move, rectOf, zoomBy, panBy, setZoom, zoom: () => mag,
     dispose() {
       gone = true;
       removeEventListener('pointermove', place);
-      for (const m of seas.flat()) { scene.remove(m); m.traverse(o => { o.material.dispose(); o.geometry.dispose(); }); } // models.js keeps the arrays, this only frees the GPU
+      for (const m of [...seas, ...rares].flat().filter(Boolean)) { scene.remove(m); m.traverse(o => { o.material.dispose(); o.geometry.dispose(); }); } // models.js keeps the arrays, this only frees the GPU
       scene.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); if (o.isInstancedMesh) o.dispose(); });
       plain.dispose(); for (const o of warm.children) o.material.dispose();
       topsTex.dispose(); flagTex.dispose(); digitTex.dispose();

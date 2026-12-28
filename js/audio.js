@@ -89,7 +89,57 @@ const SOUNDS = {
     T('sine', 440, 440, t, 0.14, 0.25);
     T('sine', 660, 660, t + 0.1, 0.2, 0.25);
   },
+  matchpoint(T, H, p, t) { // somebody is one win away: the same low note twice, then up
+    T('triangle', 392, 392, t, 0.12, 0.2);
+    T('triangle', 392, 392, t + 0.14, 0.12, 0.2);
+    T('sine', 587, 587, t + 0.28, 0.3, 0.22);
+  },
+  award(T, H, p, t) { // a small shine
+    T('triangle', 1046, 1046, t, 0.12, 0.14);
+    T('sine', 1568, 1568, t + 0.08, 0.3, 0.14);
+  },
+  back(T, H, p, t) { // you are in your seat again: down and settle
+    T('sine', 660, 660, t, 0.14, 0.2);
+    T('sine', 440, 440, t + 0.11, 0.3, 0.24);
+    H('lowpass', 500, 200, t + 0.11, 0.15, 0.08, 0.7);
+  },
+  sighting(T, H, level, t) { SIGHTING[level - 1](T, H, t); },
 };
+
+// Far, low calls, one per level. Soft and slow so they stay under the game; the upper partials are what a phone plays.
+const SIGHTING = [
+  (T, H, t) => { // orca: a call that lifts, then falls
+    T('sine', 300, 520, t, 1.3, 0.035, 0.5);
+    T('sine', 520, 250, t + 0.9, 1.9, 0.035, 0.5);
+    T('triangle', 150, 130, t, 2.8, 0.012, 1);
+  },
+  (T, H, t) => { // giant octopus: slow soft swells, like water pushed out
+    [0, 0.7, 1.4].forEach(d => {
+      T('sine', 190, 120, t + d, 1.3, 0.04, 0.4);
+      H('lowpass', 500, 160, t + d, 1.2, 0.03, 0.7);
+    });
+  },
+  (T, H, t) => { // sperm whale: spaced clicks over a low hum
+    [0, 0.5, 1, 1.35, 1.7, 2.4].forEach(d => {
+      H('bandpass', 700, 500, t + d, 0.09, 0.09, 3);
+      T('sine', 260, 180, t + d, 0.12, 0.035);
+    });
+    T('triangle', 98, 98, t, 2.7, 0.015, 1);
+  },
+  (T, H, t) => { // lost diver: knocks on a brass helmet, and breath
+    [0, 0.9, 1.8].forEach(d => {
+      T('triangle', 415, 408, t + d, 0.55, 0.035, 0.004);
+      T('sine', 1130, 1120, t + d, 0.3, 0.01, 0.004);
+    });
+    H('bandpass', 600, 900, t + 0.2, 1.1, 0.04, 1.2);
+    H('bandpass', 800, 400, t + 1.4, 1.3, 0.04, 1.2);
+  },
+  (T, H, t) => { // leviathan: the lowest and the longest
+    T('sine', 62, 41, t, 3.8, 0.05, 1.4);
+    T('triangle', 124, 82, t, 3.8, 0.03, 1.4);
+    H('lowpass', 220, 90, t, 3.6, 0.02, 0.7);
+  },
+];
 
 function arpeggio(T, t, step, last, g) {
   [523, 659, 784, 1046].forEach((f, i) => T('triangle', f, f, t + i * step, i < 3 ? step * 1.6 : last, g));
@@ -103,7 +153,8 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 function buildBed(ctx, master, noise) {
   const out = ctx.createGain();
   out.gain.value = 0;
-  out.connect(master);
+  const duck = ctx.createGain(); // a sighting turns the bed down for a moment
+  out.connect(duck).connect(master);
   const mix = ctx.createGain();
   mix.connect(out);
   const lfo = ctx.createOscillator(); // heat: a slow soft pulse
@@ -132,7 +183,7 @@ function buildBed(ctx, master, noise) {
   hissAmp.gain.value = 0.12;
   hiss.connect(hissLP).connect(hissAmp).connect(mix);
   for (const s of [lfo, drone, fifth, hiss]) s.start();
-  return { out, lfoAmp, drone, fifth, hissLP };
+  return { out, duck, lfoAmp, drone, fifth, hissLP };
 }
 
 export function createAudio() {
@@ -223,7 +274,8 @@ export function createAudio() {
   function play(name, power = 1, flow = 0) {
     if (!ctx || muted || typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(SOUNDS, name)) return;
     try {
-      const p = clamp(num(power, 1), 0, 1);
+      const sighting = name === 'sighting'; // its second argument is the level, not a power
+      const p = sighting ? Math.round(clamp(num(power, 1), 1, 5)) : clamp(num(power, 1), 0, 1);
       const fl = clamp(num(flow, 0), 0, 1);
       while (voices.length >= MAX_VOICES) steal(voices[0]);
       const bus = ctx.createGain();
@@ -266,6 +318,12 @@ export function createAudio() {
         voice(s, t, dur, [flt, env(ctx.createGain(), t, dur, g)]);
       };
       SOUNDS[name](T, H, p, ctx.currentTime + 0.01, fl);
+      if (sighting) {
+        const g = bed.duck.gain, now = ctx.currentTime;
+        g.cancelScheduledValues(now);
+        g.setTargetAtTime(0.6, now, 0.2);
+        g.setTargetAtTime(1, now + 2.2, 0.6);
+      }
     } catch {}
   }
 

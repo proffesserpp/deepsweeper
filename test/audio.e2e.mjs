@@ -10,7 +10,7 @@ const URL = process.env.DEEP_URL ?? 'http://localhost:3000/dev/audio/';
 const LIMITS = {
   open: 0.09, flag: 0.2, unflag: 0.2, nope: 0.3, boom: 1.4, rise: 0.9, tick: 0.2, go: 0.6,
   lead: 0.6, close: 0.6, clear: 1.0, win: 1.6, lose: 1.0, click: 0.1, join: 0.5,
-  dive: 2.0, say: 0.12, best: 0.8,
+  dive: 2.0, say: 0.12, best: 0.8, matchpoint: 0.6, award: 0.4, back: 0.5,
 };
 const NAMES = Object.keys(LIMITS);
 const failures = [];
@@ -72,6 +72,8 @@ const data = await page.evaluate(async (names) => {
   for (const n of names) out.sounds[n] = await window.__render(2, a => a.play(n, 1));
   for (let i = 0; i < 20; i++) out.open.push(await window.__render(1, a => a.play('open', 1)));
   out.openP0 = await window.__render(1, a => a.play('open', 0));
+  out.sightings = [];
+  for (let level = 1; level <= 5; level++) out.sightings.push(await window.__render(5, a => a.play('sighting', level)));
   // 30 opens spread evenly across one second
   out.thirty = await window.__render(2, a => {
     for (let i = 0; i < 30; i++) { window.__now = i / 30; a.play('open', 1); }
@@ -184,6 +186,13 @@ const data = await page.evaluate(async (names) => {
   L.scene({ depth: 4, heat: 0.6 });
   out.depthChangeCalls = setCalls - s2;
 
+  const duckTo = [];
+  const counting = AudioParam.prototype.setTargetAtTime;
+  AudioParam.prototype.setTargetAtTime = function (v, ...a) { duckTo.push(v); return counting.call(this, v, ...a); };
+  L.play('sighting', 3);
+  AudioParam.prototype.setTargetAtTime = counting;
+  out.duckTo = duckTo;
+
   // bubbles: per minute at each depth, and no node growth. The bed's fixed nodes are the baseline.
   L.scene({ depth: 0, heat: 0 });
   advance(3000);
@@ -265,6 +274,14 @@ for (const n of NAMES) {
   check(Math.abs(s.dc) < 0.002, `${n} no DC offset (mean ${s.dc.toExponential(1)})`);
 }
 
+const quietestOpen = Math.min(...data.open.map(s => s.peak));
+data.sightings.forEach((s, i) => {
+  check(s.peak > 0.01 && s.peak < quietestOpen, `sighting ${i + 1} is quieter than open: peak ${s.peak.toFixed(3)} in (0.01, ${quietestOpen.toFixed(3)})`);
+  check(s.len >= 1.8 && s.len <= 3.3, `sighting ${i + 1} lasts ${s.len.toFixed(2)}s, about 2.5`);
+  check(s.tail < 0.001 && Math.abs(s.dc) < 0.002, `sighting ${i + 1} ends near zero, no DC`);
+});
+check(data.sightings.slice(0, 4).every(s => s.len < data.sightings[4].len), 'sighting 5 is the longest');
+check(new Set(data.sightings.map(s => `${s.peak.toFixed(5)} ${s.len.toFixed(3)}`)).size === 5, 'each sighting has its own voice');
 check(NAMES.every(n => n === 'boom' || data.sounds[n].peak < data.sounds.boom.peak), 'boom is the loudest sound');
 const openPeaks = data.open.map(s => s.peak);
 const openRms1 = data.open.reduce((a, s) => a + s.rms, 0) / data.open.length;
@@ -297,6 +314,7 @@ check(data.perMinute[5] < data.perMinute[1], `deeper is emptier: ${data.perMinut
 check(data.maxInFlight <= 2, `at most one bubble in flight (${data.maxInFlight} nodes)`);
 check(data.liveAfter === 0, `no leaked nodes after 5 minutes of bubbles and scene 0 (${data.liveAfter} left)`);
 check(data.flatGrowth === 0 && data.flatMax <= 2, `10 minutes at depth 2, heat 1: node count flat (growth ${data.flatGrowth}, max in flight ${data.flatMax})`);
+check(data.duckTo.length === 2 && data.duckTo[0] < 1 && data.duckTo[0] >= 0.4 && data.duckTo[1] === 1, `sighting ducks the bed a little and lets it back (${data.duckTo})`);
 check(data.flatEnd === 0, `node count back to the bed after 10 minutes (${data.flatEnd} left)`);
 check(data.hiddenBubbles === 0, `hidden tab: no bubbles while hidden (${data.hiddenBubbles})`);
 check(data.shownBubbles > 0, `shown again: bubbles return (${data.shownBubbles} nodes in a minute)`);

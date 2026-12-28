@@ -461,3 +461,114 @@ const DEPTH = {
 const depthCache = [];
 export const depthShapes = level => depthCache[level] ??= level === 1 ? deepShapes()
   : Object.entries(DEPTH[level]()).map(([name, geometry]) => ({ name, geometry }));
+
+// ---- rare sightings: one per level, same conventions; long axis on x, facing +x ----
+
+// a flat patch on top of the body (lit, so the colour survives shade())
+const patch = (outline, y, depth, hex, glow) => { const [g] = plate(outline, y, depth); return [g, hex, [0, 0, 0], undefined, undefined, glow]; };
+// a vertical fin in the x/y plane, thin in z; outline in [x, y]
+const fin = (outline, thick) => {
+  const g = new THREE.ExtrudeGeometry(new THREE.Shape(outline.map(([x, y]) => new THREE.Vector2(x, y))), { depth: thick, bevelEnabled: false });
+  g.translate(0, 0, -thick / 2);
+  return [g, '#000000'];
+};
+
+function orca() {
+  const body = loft([[9.6, 1.1, 1.2], [7.4, 2.2, 2.25], [4, 2.75, 2.5], [-1, 2.6, 2.3], [-5.5, 1.5, 1.5], [-8.2, .7, .75], [-9.6, .35, .4, .1]], 10.2);
+  const parts = [[body, '#000000'], fin([[1.4, 1.5], [-3.6, 1.5], [-2.4, 5.4]], .35),
+    patch([[-2.6, 0], [-3.6, 1.5], [-5.8, 1.6], [-7.2, 0], [-5.8, -1.6], [-3.6, -1.5]], 1.95, .3, '#56696f', .08),
+    plate([[-8.6, .5], [-12.2, 4.2], [-13, 3.3], [-10.8, 0], [-13, -3.3], [-12.2, -4.2], [-8.6, -.5]], .1, .3)];
+  for (const s of [-1, 1]) {
+    parts.push(plate([[4.6, s * 2.2], [2.8, s * 4.6], [.9, s * 4], [2.6, s * 2]], -.8, .25));
+    // the white eye patch, just above each eye
+    parts.push(orb(.45, [6.4, 1.2, s * 2], '#e9f1f3', .3, [1.4, .45, 1.1]));
+  }
+  return centred(parts);
+}
+
+function octopus() {
+  const parts = [orb(2.8, [2.6, 0, 0], '#000000', 0, [1.2, .95, 1]),
+    orb(.34, [5.2, .6, 1.4], '#e4f7c9', .9), orb(.34, [5.2, .6, -1.4], '#e4f7c9', .9)];
+  for (let i = 0; i < 8; i++) {
+    const s = (i - 3.5) / 3.5;
+    // out from under the mantle and spread wide, then a loose curl at the tip
+    const arm = wave(24, t => {
+      if (t < .45) return [2.5 - t * 12, -.4 - t * .3, s * (1.8 + 5 * t)];
+      const u = (t - .45) / .55, R = 1.5 * (1 - .4 * u), th = u * Math.PI * 1.8;
+      return [-2.9 - R * Math.sin(th), -.6, s * (4.05 + R * (1 - Math.cos(th)))];
+    });
+    parts.push(...limb(arm, .5, .12, 5));
+    for (let k = 3; k < arm.length; k += 4) parts.push(orb(.13, [arm[k][0], arm[k][1] - .3, arm[k][2]], '#9fe6d6', .6));
+  }
+  return centred(parts);
+}
+
+function spermWhale() {
+  // one body, blunt at the nose and widest there for a third of its length, wrinkled flanks, small fins, wide flukes
+  const body = loft([[9.7, 1.9, 1.7], [9.2, 2.5, 2.3], [6, 2.7, 2.5], [3, 2.75, 2.4], [0, 2.5, 2.1], [-3.5, 1.7, 1.5], [-7, .85, .8], [-10, .4, .4], [-11.6, .22, .2]], 9.8, 12);
+  const parts = [[body, '#000000'],
+    plate([[-10.8, .4], [-12.4, 3.4], [-13.8, 3.6], [-12.7, 0], [-13.8, -3.6], [-12.4, -3.4], [-10.8, -.4]], .2, .25),
+    orb(.35, [8.8, 2, -1.1], '#5f8fa0')]; // the blowhole sits far forward and to the left, only this whale has that
+  for (let k = 0; k < 4; k++) parts.push(orb(.34 - k * .05, [-3.4 - k * 1.5, 1.6 - k * .28, 0], '#000000')); // knuckles instead of a back fin
+  for (const s of [-1, 1]) {
+    parts.push(plate([[3.4, s * 2.4], [2.4, s * 4.3], [.7, s * 4.1], [1.4, s * 2.2]], -1, .25));
+    for (let k = 0; k < 3; k++) parts.push(rod([8 - k * .6, 1.7 - k * .35, s * (1.5 + k * .3)], [4.6 - k, 1.8 - k * .4, s * (1.7 + k * .3)], .07, .07, 3, '#6d9db0', true)); // squid scars
+  }
+  return centred(parts);
+}
+
+function diver() {
+  // an old brass helmet suit lying forward as if walking; the lamp on the helmet is lit
+  const BRASS = '#a27d48', parts = [
+    orb(1.95, [8.3, .1, 0], '#000000', 0, [1.05, 1, 1]),
+    [new THREE.TorusGeometry(1.95, .22, 4, 14), BRASS, [6.5, 0, 0], [0, Math.PI / 2, 0], undefined, .2],
+    orb(.5, [8.4, 2, 0], '#ffe2a0', 1),
+    orb(.3, [9.9, .3, 1], '#ffd27a', .9), orb(.3, [9.9, .3, -1], '#ffd27a', .9),
+    [loft([[6.4, 1.4, 1.3], [4.5, 2.5, 2.2], [1, 2.4, 2.1], [-2.5, 2, 1.8], [-5.2, 1.3, 1.2], [-6.6, .8, .8]], 6.7), '#000000'],
+    box(1.8, .5, 2.6, [-.5, 2.5, 0]),
+    ...limb([[6.3, -.9, 0], [3, -1.3, .6], [-1, -1.2, -.5], [-4, -1.3, .3]], .18, .14, 4),
+  ];
+  for (const s of [-1, 1]) {
+    parts.push(...limb([[3.2, -.3, s * 2.2], [5.5, -.6, s * 3.9], [8, -.8, s * 4.2], [9.8, -.8, s * 3.6]], .75, .6, 5));
+    parts.push(orb(.6, [10, -.8, s * 3.6], '#000000'));
+    parts.push(...limb([[-4.8, -.3, s * 1.1], [-8, -.8, s * 1.3], [-10.8, -.9, s * 1.5], [-12.6, -1, s * 1.3]], .95, .75, 5));
+    parts.push(box(2, 1.2, 1.7, [-13.2, -1, s * 1.3]));
+  }
+  return centred(parts);
+}
+
+function leviathan() {
+  // a very long eel: the body snakes from side to side, with a row of lights along the spine
+  const at = t => [19 - t * 38, .4 * Math.sin(t * Math.PI * 4), Math.sin(t * Math.PI * 2.6) * 3.4 * (1 - .4 * t)];
+  const pts = wave(60, at);
+  const parts = limb(pts, 1.3, .1, 6);
+  parts.push(orb(1.55, [19.5, 0, 0], '#000000', 0, [1.3, .95, 1.1]));
+  for (const s of [-1, 1]) parts.push(orb(.28, [20.6, .5, s * .8], '#d8fff8', 1));
+  for (let i = 2; i < pts.length - 2; i += 2) parts.push(orb(.2, [pts[i][0], pts[i][1] + .5, pts[i][2]], '#a8fff0', 1));
+  return centred(parts);
+}
+
+const RARE = [null,
+  () => ({ name: 'orca', geometry: orca() }),
+  () => ({ name: 'octopus', geometry: octopus() }),
+  () => ({ name: 'sperm-whale', geometry: spermWhale() }),
+  () => ({ name: 'diver', geometry: diver() }),
+  () => ({ name: 'leviathan', geometry: leviathan() }),
+];
+const rareCache = [];
+export const rareShape = level => rareCache[level] ??= RARE[level]();
+
+// seen from above: an SVG path of the triangles (x over z, 1 decimal) and its viewBox string
+export function silhouette(geometry) {
+  const p = geometry.attributes.position.array, f = n => Math.round(n * 10) / 10;
+  let d = '', x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < p.length; i += 9) {
+    const a = [p[i], p[i + 2]]; let b = [p[i + 3], p[i + 5]], c = [p[i + 6], p[i + 8]];
+    const area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    if (Math.abs(area) < .02) continue; // edge-on walls project to nothing: skip them to keep the path short
+    if (area < 0) [b, c] = [c, b];      // all wound one way, or tops and undersides cancel out in the fill
+    d += `M${f(a[0])} ${f(a[1])}L${f(b[0])} ${f(b[1])}L${f(c[0])} ${f(c[1])}Z`;
+    for (const [x, z] of [a, b, c]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+  }
+  return { d, box: `${f(x0 - .5)} ${f(z0 - .5)} ${f(x1 - x0 + 1)} ${f(z1 - z0 + 1)}` };
+}

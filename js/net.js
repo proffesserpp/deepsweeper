@@ -263,8 +263,8 @@ async function peerHost() {
   peer.on('connection', conn => {
     const id = conn.peer
     // 'raw' means we get the string as sent, so the size cap applies before any decoding.
-    if (conn.serialization !== 'raw' || (!conns.has(id) && conns.size >= MAX_CONNS)) return conn.close()
-    conns.get(id)?.conn.close()
+    // A live id is never replaced: ids are public, so a second claim on one is somebody else's.
+    if (conn.serialization !== 'raw' || conns.has(id) || conns.size >= MAX_CONNS) return conn.close()
     const c = { conn, at: Date.now() }, take = receiver(CLIENT_MAX)
     conns.set(id, c)
     conn.on('data', data => {

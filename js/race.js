@@ -1,4 +1,5 @@
 // The referee. Pure: no DOM, no timers, no Math.random; `now` in ms comes from the caller. See SPEC.md.
+import { createAwards } from './awards.js'
 import { SIZES, makeBoard, createField, progress, packOpen, unpackOpen } from './board.js'
 import { createBot } from './bots.js'
 import { BOT_NAMES, BOT_SAYS, REACTIONS } from './content.js'
@@ -7,6 +8,8 @@ import { FLAGS } from './flags.js'
 export const MAX_PLAYERS = 8, WINS = 3, COUNTDOWN = 3000, GRACE = 1200, OVER = 7000, RESTART = 1500
 const TRUST = 2000, BOT_STEP = 100
 const SAY_GAP = 1500, BOT_QUIET = 4000
+const AWAY = 45000
+const isSeat = v => typeof v === 'string' && /^[a-z0-9]{16,32}$/.test(v)
 
 // Capped in UTF-16 units and free of control characters and lone surrogates, so the View stays small.
 function cleanName(v) {
@@ -28,7 +31,11 @@ export function createHost(me) {
   const roster = [{ id: me.id, name: cleanName(me.name), flag: cleanFlag(me.flag), bot: null, wins: 0, say: null }]
   const picks = new Map([[me.id, roster[0].flag]]) // the flag each person asked for; the roster has the one they got
   const spoke = new Map() // id -> when their last say was taken
-  const gone = new Set() // ids of people who left but stay listed until the next race
+  const away = new Map() // id of a person who dropped -> when their seat is freed (null until a tick dates it)
+  const seats = new Map() // id -> that person's secret. Kept off the roster so it can never reach a View.
+  const retired = new Set() // ids whose seat moved to a newer one; never listened to again
+  const sayBase = new Map() // id -> added to their say counter, which starts over after a refresh
+  const awards = createAwards()
   const inbox = new Map() // id -> latest Report, judged at the next tick because only tick knows the time
   const offset = [...String(me.id)].reduce((a, c) => a + c.charCodeAt(0), 0)
 
@@ -42,36 +49,64 @@ export function createHost(me) {
 
   function remove(id) {
     roster.splice(roster.findIndex(m => m.id === id), 1)
-    gone.delete(id)
-    picks.delete(id)
-    spoke.delete(id)
+    for (const map of [away, seats, sayBase, picks, spoke]) map.delete(id)
     if (race) race.runners = race.runners.filter(r => r.id !== id)
   }
 
+  // The same person under a new id: everything they had follows.
+  function rekey(m, id, say) {
+    const old = m.id, base = sayBase.get(old) ?? 0, count = m.say?.[1] ?? 0
+    for (const map of [seats, picks, spoke]) if (map.has(old)) map.set(id, map.get(old))
+    // a page that was not reloaded resends its last say; that one must not play again
+    sayBase.set(id, say?.[1] === count - base ? base : count)
+    for (const map of [away, seats, sayBase, picks, spoke]) map.delete(old)
+    const r = runner(old)
+    if (r) { r.id = id; r.gone = false }
+    if (race?.winner === old) race.winner = id
+    awards.rename(old, id)
+    m.id = id
+    delete m.away
+    retired.add(old)
+    friends.delete(old)
+    inbox.delete(old)
+  }
+
+  const seatHolder = seat => roster.find(m => seats.get(m.id) === seat)
+  const claim = (id, seat) => { if (isSeat(seat) && !seatHolder(seat)) seats.set(id, seat) }
+
   // Brings the roster in line with who is connected.
   function sync() {
+    for (const [id, d] of friends) {
+      const m = !member(id) && isSeat(d.seat) && seatHolder(d.seat)
+      if (m) rekey(m, id, d.say)
+    }
     for (const m of [...roster.slice(1)]) {
       if (m.bot !== null) continue
       const d = friends.get(m.id), r = runner(m.id)
       if (d) {
         m.name = cleanName(d.name); picks.set(m.id, cleanFlag(d.flag))
-        gone.delete(m.id)
+        away.delete(m.id)
+        delete m.away
         if (r) r.gone = false
-      } else if (r) {
-        gone.add(m.id)
-        r.gone = true
-      } else remove(m.id)
+        claim(m.id, d.seat)
+      } else {
+        if (!away.has(m.id)) away.set(m.id, null)
+        m.away = true
+        if (r) r.gone = true
+      }
     }
     for (const [id, d] of friends) {
       if (member(id)) continue
       if (roster.length >= MAX_PLAYERS) {
-        // the last bot makes room, but never the one that just won
-        const bot = roster.findLast(m => m.bot !== null && m.wins < WINS && m.id !== race?.winner && !runner(m.id)?.ms)
-        if (!bot) continue
-        remove(bot.id)
+        // the last bot makes room, then the last away person, but never one that just won
+        const spare = m => m.wins < WINS && m.id !== race?.winner && !runner(m.id)?.ms
+        const out = roster.findLast(m => m.bot !== null && spare(m)) ?? roster.findLast(m => m.away && spare(m))
+        if (!out) continue
+        remove(out.id)
       }
       const at = roster.findIndex(m => m.bot !== null)
       picks.set(id, cleanFlag(d.flag))
+      claim(id, d.seat)
       roster.splice(at < 0 ? roster.length : at, 0, { id, name: cleanName(d.name), flag: null, bot: null, wins: 0, say: null })
     }
     dealFlags()
@@ -98,8 +133,8 @@ export function createHost(me) {
       if (m.bot !== null) continue
       const say = (m.id === me.id ? mine : friends.get(m.id))?.say
       if (!Array.isArray(say) || say.length !== 2) continue
-      const [i, n] = say
-      if (!Number.isInteger(i) || i < 0 || i >= REACTIONS.length || !Number.isSafeInteger(n)) continue
+      const i = say[0], n = say[1] + (sayBase.get(m.id) ?? 0)
+      if (!Number.isInteger(i) || i < 0 || i >= REACTIONS.length || !Number.isSafeInteger(say[1]) || say[1] <= 0) continue
       if (n <= (m.say?.[1] ?? 0) || now - spoke.get(m.id) < SAY_GAP) continue
       m.say = [i, n]
       spoke.set(m.id, now)
@@ -115,19 +150,27 @@ export function createHost(me) {
     return true
   }
 
-  function clearOut() {
-    for (const id of [...gone]) remove(id)
-    sync()
-    inbox.clear()
+  // A dropped person's seat lasts AWAY ms, and always to the end of a race they are in.
+  function expire(now) {
+    let freed = false
+    for (const [id, until] of away) {
+      if (until === null) away.set(id, now + AWAY)
+      else if (now >= until && !(screen === 'race' && runner(id)) && !(screen === 'podium' && member(id).wins >= WINS)) {
+        remove(id)
+        freed = true
+      }
+    }
+    if (freed) sync() // somebody may have been waiting for the room
   }
 
   function startRace(now, seed) {
     race = null
-    clearOut()
+    sync()
+    inbox.clear()
     const board = makeBoard(size, seed, 1), open = packOpen(createField(board).open)
     race = {
       n: ++races, dive: ++dive, talked: false, seed, phase: 'countdown', at: now, winner: null, graceEnd: 0, botT: 0, boards: new Map([[1, board]]),
-      runners: roster.map((m, i) => ({
+      runners: roster.filter(m => !m.away).map((m, i) => ({
         id: m.id, k: 1, open, pct: 0, ms: 0, place: 0, gone: false,
         bot: m.bot === null ? null : createBot(size, seed, m.bot, i),
       })),
@@ -183,6 +226,7 @@ export function createHost(me) {
     order.forEach((r, i) => { r.place = i + 1 })
     race.winner = order[0].id
     member(race.winner).wins++
+    awards.race(race.runners)
     race.phase = 'over'
     race.at = now
   }
@@ -223,7 +267,9 @@ export function createHost(me) {
         runners: race.runners.map(({ id, k, open, pct, ms, place, gone }) => ({ id, k, open, pct, ms, place, gone })),
       }
     }
-    return { v: 1, screen, size, roster: roster.map(m => ({ ...m })), race: r }
+    const v = { v: 1, screen, size, roster: roster.map(m => ({ ...m })), race: r }
+    if (screen === 'podium') v.awards = awards.list(roster)
+    return v
   }
 
   return {
@@ -245,7 +291,7 @@ export function createHost(me) {
     peers(map) {
       friends = new Map()
       for (const [id, d] of map) {
-        if (!d || typeof d !== 'object' || id === me.id || (member(id) && member(id).bot !== null)) continue
+        if (!d || typeof d !== 'object' || id === me.id || retired.has(id) || (member(id) && member(id).bot !== null)) continue
         friends.set(id, d)
         inbox.set(id, d)
       }
@@ -256,15 +302,17 @@ export function createHost(me) {
       if (screen === 'race') return
       for (const m of roster) m.wins = 0
       dive = 0
+      awards.reset()
       startRace(now, seed >>> 0)
     },
     toLobby() {
       screen = 'lobby'
       race = null
       for (const m of roster) m.wins = 0
-      clearOut()
+      sync()
+      inbox.clear()
     },
-    tick(now) { hear(now); advance(now); return view(now) },
+    tick(now) { hear(now); advance(now); expire(now); return view(now) },
   }
 }
 

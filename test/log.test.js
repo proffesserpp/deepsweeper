@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 // Local time zone with DST, so calendar and clock-change cases are real. Node reads TZ at runtime.
 process.env.TZ = 'America/New_York';
-const { createLog } = await import('../js/log.js');
+const { createLog, sighting } = await import('../js/log.js');
 
 const memStore = (init = {}) => {
   const m = new Map(Object.entries(init));
@@ -150,4 +150,142 @@ test('a store that throws never breaks the game', () => {
 
 test('a store that is missing or without getItem is still fine with defaults', () => {
   assert.doesNotThrow(() => createLog(undefined).daily(day(2026, 12, 28)));
+});
+
+// Exactly what today's version writes under the same key.
+const TODAY_SAVE = JSON.stringify({
+  best: { medium: 40000, small: 12000 },
+  daily: {
+    '2026-12-26': { tries: 1, ms: 61000, done: true },
+    '2026-12-27': { tries: 2, ms: 70000, done: true },
+    '2026-12-28': { tries: 3, ms: 134000, done: false },
+  },
+});
+
+test('data saved by today\'s version keeps its best times, daily and streak', () => {
+  const store = memStore({ 'deepsweep.log': TODAY_SAVE });
+  const log = createLog(store);
+  assert.equal(log.best('medium'), 40000);
+  assert.equal(log.best('small'), 12000);
+  assert.equal(log.best('large'), 0);
+  const d = log.daily(day(2026, 12, 28));
+  assert.deepEqual([d.tries, d.ms, d.done, d.dive], [3, 134000, false, 1]);
+  assert.equal(log.streak(day(2026, 12, 28)), 2, 'yesterday and the day before still count');
+  assert.equal(log.cleared('medium', 45000), false);
+  assert.equal(log.cleared('medium', 30000), true);
+  assert.deepEqual(log.totals(), { races: 0, wins: 0, booms: 0, clears: 0 });
+  assert.deepEqual(log.sightings().map((s) => s.count), [0, 0, 0, 0, 0]);
+});
+
+test('writing new fields on top of today\'s data keeps best times and daily', () => {
+  const store = memStore({ 'deepsweep.log': TODAY_SAVE });
+  const log = createLog(store);
+  log.saveDaily(day(2026, 12, 28), { tries: 4, ms: 99000, done: true });
+  log.cleared('small', 9000);
+  log.raced({ won: true, booms: 1, cleared: true });
+  log.saw(3, day(2026, 12, 28));
+  const raw = JSON.parse(store._m.get('deepsweep.log'));
+  assert.deepEqual(raw.best, { medium: 40000, small: 9000 });
+  assert.deepEqual(raw.daily['2026-12-26'], { tries: 1, ms: 61000, done: true });
+  assert.deepEqual(raw.daily['2026-12-28'], { tries: 4, ms: 99000, done: true });
+  assert.equal(log.streak(day(2026, 12, 28)), 3);
+  assert.equal(log.best('medium'), 40000);
+  assert.deepEqual(log.totals(), { races: 1, wins: 1, booms: 1, clears: 1 });
+});
+
+test('dive: 1 to 5, cycling with the day number, day 1 is 1', () => {
+  const log = createLog(memStore());
+  const dives = [];
+  for (let i = 0; i < 10; i++) dives.push(log.daily(day(2026, 12, 28 + i)).dive);
+  assert.deepEqual(dives, [1, 2, 3, 4, 5, 1, 2, 3, 4, 5]);
+  assert.equal(log.daily(day(2026, 12, 27)).dive, 5, 'day 0 is the last dive of the cycle');
+  assert.equal(log.daily(day(2027, 1, 1)).dive, 5);
+});
+
+test('sighting: one race in three, a second from 12 to 40, spread evenly over 100,000 seeds', () => {
+  const at = new Array(41).fill(0);
+  let hits = 0;
+  for (let s = 0; s < 100000; s++) {
+    const t = sighting(s);
+    if (t === null) continue;
+    assert.ok(Number.isInteger(t) && t >= 12 && t <= 40, `${s}: ${t}`);
+    at[t]++;
+    hits++;
+  }
+  assert.ok(hits > 32000 && hits < 35000, `hits ${hits}`);
+  const per = hits / 29;
+  for (let t = 12; t <= 40; t++) assert.ok(at[t] > per * 0.85 && at[t] < per * 1.15, `${t}: ${at[t]}`);
+});
+
+test('sighting: small consecutive seeds are not a pattern', () => {
+  const times = new Set();
+  let hits = 0;
+  for (let s = 0; s < 1000; s++) {
+    const t = sighting(s);
+    if (t !== null) { hits++; times.add(t); }
+  }
+  assert.ok(hits > 250 && hits < 420, `hits ${hits}`);
+  assert.ok(times.size >= 25, `${times.size} different seconds`);
+  // Each low-bit class (seed & 15) sees about one in three as well.
+  for (let c = 0; c < 16; c++) {
+    let n = 0;
+    for (let s = c; s < 100000; s += 16) if (sighting(s) !== null) n++;
+    assert.ok(n > 1900 && n < 2300, `class ${c}: ${n}`);
+  }
+});
+
+test('sighting: deterministic, and junk gives null', () => {
+  assert.equal(sighting(12345), sighting(12345));
+  for (const junk of [null, undefined, NaN, 1.5, '7', {}, Infinity]) assert.equal(sighting(junk), null, String(junk));
+});
+
+test('saw: first time ever is true, later ones count, first date is kept', () => {
+  const log = createLog(memStore());
+  assert.equal(log.saw(2, day(2026, 12, 28)), true);
+  assert.equal(log.saw(2, day(2026, 12, 29)), false);
+  assert.equal(log.saw(5, day(2026, 12, 30)), true);
+  assert.deepEqual(log.sightings(), [
+    { count: 0, first: '' },
+    { count: 2, first: '2026-12-28' },
+    { count: 0, first: '' },
+    { count: 0, first: '' },
+    { count: 1, first: '2026-12-30' },
+  ]);
+  assert.equal(log.saw(0), false);
+  assert.equal(log.saw(6), false);
+  assert.equal(log.saw('2'), false);
+  assert.equal(log.sightings().length, 5);
+});
+
+test('raced adds to totals, and only real fields count', () => {
+  const log = createLog(memStore());
+  assert.deepEqual(log.totals(), { races: 0, wins: 0, booms: 0, clears: 0 });
+  log.raced({ won: true, booms: 2, cleared: false });
+  log.raced({ won: false, booms: 0, cleared: true });
+  log.raced({ won: 'yes', booms: -3, cleared: 'true' });
+  assert.deepEqual(log.totals(), { races: 3, wins: 1, booms: 2, clears: 1 });
+});
+
+test('junk in the new fields reads as empty and never throws', () => {
+  const junk = [
+    '{"sights":5,"totals":"x"}',
+    '{"sights":{"1":null,"2":{"count":"3","first":"nope"}},"totals":[1,2]}',
+    '{"sights":{"__proto__":{"count":2}},"totals":{"races":-1,"wins":1.5}}',
+  ];
+  for (const raw of junk) {
+    const log = createLog(memStore({ 'deepsweep.log': raw }));
+    assert.deepEqual(log.totals(), { races: 0, wins: 0, booms: 0, clears: 0 }, raw);
+    assert.deepEqual(log.sightings()[1], { count: 0, first: '' }, raw);
+    assert.doesNotThrow(() => log.raced({ won: true }));
+    assert.equal(log.saw(1, day(2026, 12, 28)), true, raw);
+    assert.deepEqual(log.sightings()[0], { count: 1, first: '2026-12-28' }, raw);
+  }
+});
+
+test('a throwing store: sightings and totals stay safe', () => {
+  const log = createLog(throwingStore());
+  assert.doesNotThrow(() => log.saw(3, day(2026, 12, 28)));
+  assert.doesNotThrow(() => log.raced({ won: true }));
+  assert.deepEqual(log.totals(), { races: 0, wins: 0, booms: 0, clears: 0 });
+  assert.deepEqual(log.sightings()[2], { count: 0, first: '' });
 });

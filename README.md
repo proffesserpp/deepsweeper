@@ -8,6 +8,10 @@ Hit **Play with friends** and send the invite link or the 4-letter code. The hos
 
 After each race you get a chart of who led when, and a look at the mine that got you: which numbers gave it away, or the safe move you missed. Join in the middle of a race and you watch the leader until the next one. Tap a racer to watch them instead.
 
+Refresh the page, lock your phone or lose signal, and you get your seat back: same board, same wins. The host is the exception. If they close the game, the room closes too.
+
+About one race in three, something rare swims under the board. The **Dive log** keeps the ones you have met. On a phone you can add the game to your home screen.
+
 ## Controls
 
 | | Open | Flag |
@@ -16,7 +20,7 @@ After each race you get a chart of who led when, and a look at the mine that got
 | Touch | Tap | Hold, or switch to Flag |
 | Keyboard | Arrows or WASD to move, Space | F |
 
-Keys 1 to 8 send a quick reaction, like "gg" or "cooked". On a phone, use the speech bubble button.
+Keys 1 to 8 send a quick reaction, like "gg" or "cooked". On a phone, use the speech bubble button. Pinch to zoom the board and drag to move it.
 
 ## Run it yourself
 

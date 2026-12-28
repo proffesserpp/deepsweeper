@@ -29,7 +29,7 @@
 <script type="module">
   import { createAudio } from '../../js/audio.js';
 
-  const NAMES = ['open', 'flag', 'unflag', 'nope', 'boom', 'rise', 'tick', 'go', 'lead', 'close', 'clear', 'win', 'lose', 'click', 'join', 'dive', 'say', 'best'];
+  const NAMES = ['open', 'flag', 'unflag', 'nope', 'boom', 'rise', 'tick', 'go', 'lead', 'close', 'clear', 'win', 'lose', 'click', 'join', 'dive', 'say', 'best', 'matchpoint', 'award', 'back'];
   const audio = createAudio();
   const power = document.querySelector('#power');
   const flow = document.querySelector('#flow');
@@ -41,6 +41,12 @@
     const b = document.createElement('button');
     b.textContent = name;
     b.onclick = () => { audio.unlock(); audio.play(name, Number(power.value), Number(flow.value)); };
+    grid.append(b);
+  }
+  for (let level = 1; level <= 5; level++) {
+    const b = document.createElement('button');
+    b.textContent = `sighting ${level}`;
+    b.onclick = () => { audio.unlock(); audio.play('sighting', level); };
     grid.append(b);
   }
   // Many opens at once: what a big reveal sounds like

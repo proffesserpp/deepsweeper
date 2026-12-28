@@ -213,9 +213,18 @@ async function up(id) { const p = touches.find(q => q.id === id); touches = touc
 const wait = ms => T.waitForTimeout(ms);
 const tap = async i => { await down(1, C(i)); await up(1); };
 const mode = m => T.evaluate(x => window.__input.setMode(x), m);
+const takeGests = () => T.evaluate(() => window.__gests.splice(0));
+const zoomedIs = on => T.evaluate(x => { window.__zoomed = x; }, on);
+// What a list of zoom and pan calls does to a board point that starts at (x, y).
+const follow = (list, x, y) => list.reduce(([px, py], [type, a, b, c]) =>
+  type === 'zoom' ? [b + (px - b) * a, c + (py - c) * a] : [px + a, py + b], [x, y]);
+const close = (a, b) => a.forEach((v, n) => assert.ok(Math.abs(v - b[n]) < 0.01, `${a} is not ${b}`));
 const runTouch = async (name, fn) => {
   await check(name, async () => {
-    try { await fn(); } finally { await clearTouches(); await takeActs(T); await takeViews(T); }
+    try { await fn(); } finally {
+      await clearTouches(); await takeActs(T); await takeViews(T); await takeGests();
+      await zoomedIs(false);
+    }
   });
 };
 
@@ -300,6 +309,125 @@ await runTouch('touch: no text selection, no callout, no menu on a long press', 
   const e = await ev(T);
   assert.equal(e.cmPrevented, e.cm, 'an unprevented context menu opened');
   assert.equal(await T.evaluate(() => getSelection().toString()), '');
+});
+
+// ---- pinch and pan (fake callbacks) ----
+await runTouch('pinch: the board points under both fingers stay under them, and nothing opens', async () => {
+  const a = { x: 180, y: 180 }, b = { x: 220, y: 220 }, A = { x: 90, y: 130 }, B = { x: 290, y: 330 };
+  await down(1, a); await down(2, b);
+  await move(1, { x: 179, y: 179 }); await takeGests();   // one finger moved: no pinch yet
+  await move(2, { x: 240, y: 240 }); await takeGests();   // now both have: the pinch is on
+  const from = [{ x: 179, y: 179 }, { x: 240, y: 240 }];
+  await move(1, { x: 140, y: 150 }); await move(2, { x: 270, y: 300 }); await move(1, A); await move(2, B);
+  const g = await takeGests();
+  const f = g.reduce((n, [type, a1]) => (type === 'zoom' ? n * a1 : n), 1);
+  close([f], [Math.hypot(200, 200) / Math.hypot(61, 61)]);
+  // Fingers turn a little on the way, so check the middle: it is what zoom and pan can keep in place.
+  close(follow(g, (from[0].x + from[1].x) / 2, (from[0].y + from[1].y) / 2), [(A.x + B.x) / 2, (A.y + B.y) / 2]);
+  await up(1); await wait(350); await up(2);
+  near(await takeActs(T), []);
+});
+await runTouch('pinch: neither finger acts when it lifts, first or last, also on its own tile', async () => {
+  for (const order of [[1, 2], [2, 1]]) {
+    await down(1, C(9)); await down(2, C(30));
+    await move(1, { x: C(9).x - 10, y: C(9).y }); await move(2, { x: C(30).x + 10, y: C(30).y });
+    await move(1, C(9)); await move(2, C(30));
+    assert.ok((await takeGests()).length, 'no pinch, so the check proves nothing');
+    await up(order[0]); await wait(350); await up(order[1]);
+  }
+  near(await takeActs(T), []);
+});
+await runTouch('pinch: a finger put down again after one lifts does not act either', async () => {
+  await down(1, C(9)); await down(2, C(30));
+  await up(1); await down(3, C(12)); await up(3); await wait(350); await up(2);
+  near(await takeActs(T), []);
+});
+await runTouch('pinch: one moving finger next to a still one does not zoom', async () => {
+  await down(1, C(9)); await down(2, C(30));
+  for (const d of [20, 40, 60]) await move(2, { x: C(30).x, y: C(30).y + d });
+  near(await takeGests(), []);
+  near(await takeActs(T), []);
+});
+await runTouch('pinch: two overlapping taps that wobble do not nudge the zoom', async () => {
+  await down(1, C(9)); await down(2, C(30));
+  await move(1, { x: C(9).x + 4, y: C(9).y }); await move(2, { x: C(30).x, y: C(30).y + 5 });
+  await up(1); await up(2);
+  near(await takeGests(), []);
+});
+await runTouch('touch: two quick thumbs, one after the other, are two taps, zoomed or not', async () => {
+  for (const z of [false, true]) {
+    await zoomedIs(z);
+    await down(1, C(9)); await up(1); await down(2, C(30)); await up(2);
+    near(await takeActs(T), [['open', 9], ['open', 30]]);
+  }
+  near(await takeGests(), []);
+});
+await runTouch('pan: zoomed, one finger past 12 px pans, never acts, and keeps panning back at the start', async () => {
+  await zoomedIs(true);
+  await down(1, C(27)); await move(1, { x: C(27).x + 8, y: C(27).y });
+  near(await takeGests(), []);
+  await move(1, { x: C(27).x + 30, y: C(27).y - 10 }); await move(1, C(27));
+  near(await takeGests(), [['pan', 22, -10], ['pan', -30, 10]]);
+  await wait(350); await up(1);
+  near(await takeActs(T), []);
+});
+await runTouch('pan: zoomed, a drag that starts off the tiles pans too', async () => {
+  await zoomedIs(true);
+  await T.evaluate(() => { const b = document.getElementById('board'); b.style.width = '340px'; });
+  try {
+    await down(1, { x: 370, y: 200 }); await move(1, { x: 340, y: 200 });
+    near(await takeGests(), [['pan', -30, 0]]);
+  } finally { await T.evaluate(() => { document.getElementById('board').style.width = ''; }); }
+});
+await runTouch('pan: not zoomed, a drag only cancels', async () => {
+  await down(1, C(27)); await move(1, { x: C(27).x + 40, y: C(27).y }); await up(1);
+  near(await takeGests(), []);
+  near(await takeActs(T), []);
+});
+await runTouch('pan: a hold that has flagged never pans or pinches', async () => {
+  await zoomedIs(true);
+  await down(1, C(27)); await wait(350);
+  await move(1, { x: C(27).x + 40, y: C(27).y });
+  await down(2, C(50)); await move(2, { x: C(50).x + 40, y: C(50).y }); await move(1, { x: C(27).x + 60, y: C(27).y });
+  near(await takeGests(), []);
+  await up(2); await up(1);
+  near(await takeActs(T), [['flag', 27]]);
+});
+await runTouch('pan: after a pinch the finger that stays pans on without a jump', async () => {
+  await zoomedIs(true);
+  await down(1, C(9)); await down(2, C(30));
+  await move(1, { x: C(9).x - 20, y: C(9).y }); await move(2, { x: C(30).x + 20, y: C(30).y });
+  await up(1); await takeGests();
+  await move(2, { x: C(30).x + 25, y: C(30).y });
+  near(await takeGests(), [['pan', 5, 0]]);
+  await up(2);
+  near(await takeActs(T), []);
+});
+await runTouch('pinch: setEnabled(false) or a cancel ends it, and the next tap is a tap', async () => {
+  for (const stop of [() => T.evaluate(() => { window.__input.setEnabled(false); window.__input.setEnabled(true); }), () => send('touchCancel', [])]) {
+    await down(1, C(9)); await down(2, C(30));
+    await move(1, { x: C(9).x - 20, y: C(9).y }); await move(2, { x: C(30).x + 20, y: C(30).y });
+    await stop(); await takeGests();
+    await clearTouches().catch(() => { touches = []; });
+    near(await takeActs(T), []);
+    await tap(20);
+    near(await takeActs(T), [['open', 20]]);
+    near(await takeGests(), []);
+  }
+});
+await runTouch('without zoom, pan and zoomed: pinch and drag do nothing and throw nothing', async () => {
+  const errors = [];
+  T.on('pageerror', e => errors.push(e.message));
+  await T.goto(URL + '?plain');
+  await T.waitForFunction(() => window.__input);
+  await down(1, C(9)); await down(2, C(30));
+  await move(1, { x: C(9).x - 20, y: C(9).y }); await move(2, { x: C(30).x + 20, y: C(30).y });
+  await up(1); await up(2);
+  await down(1, C(9)); await move(1, C(12)); await up(1);
+  near(await takeActs(T), []);
+  await tap(20);
+  near(await takeActs(T), [['open', 20]]);
+  near(errors, []);
 });
 await T.close();
 

@@ -168,10 +168,12 @@ test('leaving in each phase; runners gone except one; nothing hangs', () => {
       to('over')
       assert.equal(v.race.winner, 'host', phase)
       v = h.tick(now += OVER)
-      if (v.screen === 'race') assert.deepEqual(ids(v), ['host'], phase)
     }
     h.start(now, 4)
-    if (v.screen === 'podium') assert.deepEqual(ids(h.tick(now)), ['host'])
+    v = h.tick(now)
+    assert.deepEqual(v.race.runners.map(r => r.id), ['host'], 'no runner for the away')
+    v = h.tick(now += 46000)
+    assert.deepEqual(ids(v), ['host'], phase)
   }
 })
 
@@ -245,13 +247,15 @@ test('the View fits net.js: 8 runners, large board, worst names and ids', () => 
   h.peers(new Map(friends.map(id => [id, { name: '漢'.repeat(12), flag: 'bubble', say }])))
   h.start(1e12, 0xffffffff)
   let v = h.tick(1e12 + COUNTDOWN)
-  send(h, friends, Object.fromEntries(friends.map(id => [id, rep(v, 599999.4, { say })])))
+  send(h, friends, Object.fromEntries(friends.map(id => [id, rep(v, 599999.4, { say, seat: id[0].repeat(32) })])))
   h.report(rep(v, 599999, { say }))
   h.tick(1e12 + COUNTDOWN + 600000)
   v = h.tick(1e12 + COUNTDOWN + 600000 + GRACE)
   assert.equal(v.race.phase, 'over')
   assert.ok(v.roster.every(m => m.say), 'all 8 said something')
-  for (const r of v.roster) r.wins = 3
+  for (const r of v.roster) { r.wins = 3; r.away = true }
+  v.screen = 'podium'
+  v.awards = v.roster.map(m => [m.id, 'untouched', 599999])
   const wire = JSON.stringify({ host: true, s: { n: 1e9, d: v } }) // the room transport's whole presence, in bytes
   const bytes = Buffer.byteLength(wire)
   console.log('worst View', JSON.stringify(v).length, 'chars,', bytes, 'bytes on the wire')
@@ -390,4 +394,83 @@ test('dive counts races inside a match and resets on rematch; alone is fine', ()
   h.start(now, 4)
   v = h.tick(now)
   assert.deepEqual([v.race.dive, v.race.n, v.race.runners.length], [1, 7, 1])
+})
+
+const SEAT = 'abcdefgh12345678'
+const sit = (h, map) => h.peers(new Map(Object.entries(map).map(([id, extra]) => [id, peer(id, extra)])))
+
+test('seat: a new id takes over a dropped or still listed member mid-race; never in the View', () => {
+  for (const dropped of [true, false]) {
+    const h = createHost(ME)
+    sit(h, { a: { seat: SEAT, say: [1, 5] } })
+    h.start(0, 7)
+    let now = COUNTDOWN, v = h.tick(now)
+    sit(h, { a: rep(v, 0, { k: 3, open: packOpen(createField(boardOf(v, 3)).open), seat: SEAT }) })
+    v = h.tick(now += 100)
+    const before = run(v, 'a')
+    if (dropped) { sit(h, {}); assert.equal(h.tick(now += 100).roster[1].away, true) }
+    sit(h, { ...(!dropped && { a: { seat: SEAT } }), b: { seat: SEAT } })
+    v = h.tick(now += 2000)
+    assert.deepEqual(ids(v), ['host', 'b'])
+    assert.deepEqual(run(v, 'b'), { ...before, id: 'b' })
+    assert.ok(!('away' in v.roster[1]))
+    assert.ok(!JSON.stringify(v).includes(SEAT), 'the seat is a secret')
+    sit(h, { a: { seat: SEAT }, b: { seat: SEAT, say: [2, 1] } }) // the old id stays ignored; say counts from 1 again
+    v = h.tick(now += 2000)
+    assert.deepEqual(ids(v), ['host', 'b'])
+    assert.equal(sayOf(v, 'b')[0], 2)
+    sit(h, { b: rep(v, 0, { k: 3, open: before.open, seat: SEAT }) })
+    h.report(rep(v, 1000))
+    v = h.tick(now += 100)
+    sit(h, { b: rep(v, 30000, { k: 3, seat: SEAT }) })
+    assert.equal(run(h.tick(now), 'b').pct, 100, 'the new id is judged')
+  }
+})
+
+test('seat: wrong or junk seats take nothing', () => {
+  const h = createHost(ME)
+  sit(h, { a: { seat: SEAT } })
+  for (const seat of [undefined, 'abcdefgh12345679', 'short', 'A'.repeat(16), [SEAT], 'a'.repeat(33)]) {
+    sit(h, { a: { seat: SEAT }, b: { seat } })
+    assert.deepEqual(ids(h.tick(0)), ['host', 'a', 'b'], String(seat))
+    h.peers(peers('a'))
+    h.tick(1); h.tick(50000)
+  }
+  sit(h, { a: { seat: SEAT }, c: {} })
+  sit(h, { a: { seat: SEAT }, c: { seat: SEAT } }) // already seated: no jumping into another seat
+  assert.deepEqual(ids(h.tick(50001)), ['host', 'a', 'c'])
+})
+
+test('away: kept 45 s in the lobby, wins and winner follow on the podium, a full room evicts bots first', () => {
+  const h = createHost(ME)
+  sit(h, { a: { seat: SEAT } })
+  sit(h, {})
+  assert.equal(h.tick(0).roster[1].away, true)
+  assert.equal(h.tick(44999).roster.length, 2)
+  assert.equal(h.tick(45000).roster.length, 1)
+
+  sit(h, { a: { seat: SEAT } })
+  h.start(0, 3)
+  let now = 0, v = h.tick(now)
+  while (v.screen !== 'podium') {
+    if (v.race.phase === 'go') sit(h, { a: rep(v, 1000, { seat: SEAT }) })
+    v = h.tick(now += v.race.phase === 'go' ? 1500 : OVER)
+  }
+  sit(h, {})
+  h.tick(now)
+  sit(h, { z: { seat: SEAT } })
+  v = h.tick(now += 1000)
+  assert.equal(v.race.winner, 'z')
+  assert.equal(v.roster.find(m => m.id === 'z').wins, WINS)
+  assert.equal(run(v, 'z').place, 1)
+  assert.ok(v.awards.some(x => x[0] === 'z') && !v.awards.some(x => x[0] === 'a'))
+
+  const full = createHost(ME)
+  for (let i = 0; i < 6; i++) full.addBot()
+  sit(full, { a: {} })
+  sit(full, { b: {} })
+  assert.ok(ids(full.tick(0)).includes('a'), 'the bot went first')
+  const many = Object.fromEntries('bcdefgh'.split('').map(id => [id, {}]))
+  sit(full, many)
+  assert.ok(!ids(full.tick(1)).includes('a'), 'then the away seat')
 })

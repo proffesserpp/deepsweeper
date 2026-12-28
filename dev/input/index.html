@@ -18,7 +18,7 @@ import { createInput } from '../../js/input.js';
 // 8 x 8 grid of 40 px tiles at (40, 40). Records what the input module asks for; no game rules here.
 const canvas = document.getElementById('board'), ctx = canvas.getContext('2d');
 const N = 8, T = 40;
-const acts = [], views = [];
+const acts = [], views = [], gests = [];
 const state = { hover: -1, press: -1, cursor: -1 };
 const opened = new Set(), flagged = new Set();
 
@@ -51,8 +51,14 @@ const act = (type, i) => {
 };
 const view = v => { views.push(v); Object.assign(state, v); draw(); };
 
-const input = createInput(canvas, { pick, move, act, view });
-Object.assign(window, { __input: input, __acts: acts, __views: views });
+// Fake zoom callbacks: they only record. Set __zoomed for a zoomed board; ?plain leaves all three out.
+const fake = location.search === '?plain' ? {} : {
+  zoom: (f, x, y) => gests.push(['zoom', f, x, y]),
+  pan: (dx, dy) => gests.push(['pan', dx, dy]),
+  zoomed: () => !!window.__zoomed,
+};
+const input = createInput(canvas, { pick, move, act, view, ...fake });
+Object.assign(window, { __input: input, __acts: acts, __views: views, __gests: gests });
 draw();
 </script>
 </body>

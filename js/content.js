@@ -51,6 +51,11 @@ const LINES = {
   win: [(n) => `${n} wins the race.`],
   left: [(n) => `${n} dipped out.`],
   joined: [(n) => `${n} joined the dive.`],
+  matchpoint: [
+    (n) => `${n} is one win away.`,
+    (n) => `${n} needs one more win.`,
+    (n) => `One more win and ${n} takes it.`,
+  ],
 };
 
 // e: { kind, tile, cells, tiles } from explain(). Only the kind is read: the numbers are not known here.
@@ -76,4 +81,42 @@ export function callout(ev, nameOf) {
   const lines = LINES[ev.type];
   const pick = [...String(ev.id)].reduce((a, c) => a + c.charCodeAt(0), 0) % lines.length;
   return lines[pick](name);
+}
+
+// index = level - 1. Real animals: only facts we are sure of.
+export const SIGHTINGS = [
+  { name: 'Orca', line: 'Orcas hunt in family pods, and each pod has calls of its own.' },
+  { name: 'Giant Pacific octopus', line: 'Giant Pacific octopuses have three hearts and blue blood.' },
+  { name: 'Sperm whale', line: 'Sperm whales can hold their breath for over an hour on a deep dive.' },
+  { name: 'Lost diver', line: 'A brass helmet suit is still walking the seabed, so give it room.' },
+  { name: 'Leviathan', line: 'Something huge and eel-like turns under the board, then slips away.' },
+];
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const pad2 = (n) => String(n).padStart(2, '0');
+const fmtTime = (ms) => {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}:${pad2(s % 60)}`;
+};
+// Junk, NaN and huge values all become a small safe count.
+const count = (v) => {
+  const n = typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN;
+  return Number.isFinite(n) ? Math.min(Math.max(Math.floor(n), 0), 99999999) : 0;
+};
+const pct = (v) => Math.min(count(v), 100);
+
+// value: untouched = clean races, sprint = ms, photo = pct, boom = booms, steady = booms per race,
+// stubborn = attempts, deep = pct, diver = races.
+export function awardLine(kind, value) {
+  switch (kind) {
+    case 'untouched': return { title: 'Untouched', line: `Cleared ${plural(count(value), 'race')} with not one boom.` };
+    case 'sprint': return { title: 'Sprint', line: `Fastest clear of the match: ${fmtTime(count(value))}.` };
+    case 'photo': return { title: 'So close', line: `Lost a race at ${pct(value)}%. The next one is yours.` };
+    case 'boom': return { title: 'Brave hands', line: `${plural(count(value), 'boom')}. Brave, and you kept going.` };
+    case 'steady': return { title: 'Steady hand', line: `Fewest booms of anyone: ${Math.round((Number.isFinite(value) ? Math.min(Math.max(value, 0), 99) : 0) * 10) / 10} a race.` };
+    case 'stubborn': return { title: 'Never gave up', line: `${count(value)} attempts at one race, and you stayed in.` };
+    case 'deep': return { title: 'Deep reach', line: `Got ${pct(value)}% of the way through a board.` };
+    case 'diver': return { title: 'Regular diver', line: `${plural(count(value), 'race')} on the dive. Thanks for coming down.` };
+    default: return { title: 'Diver', line: 'Good to have you on the dive.' };
+  }
 }

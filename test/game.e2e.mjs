@@ -1,4 +1,4 @@
-// The real game, three browsers: node test/game.e2e.mjs peer|room   (PEER_PATH as in net.e2e.mjs, project served at BASE)
+// The real game, three browsers, then a mid-race refresh with two: node test/game.e2e.mjs peer|room   (PEER_PATH as in net.e2e.mjs, project served at BASE)
 import assert from 'node:assert/strict'
 import { spawn, execSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -66,6 +66,64 @@ const play = (page, moves = 1e4) => page.evaluate(async moves => {
   return sweep.field.left
 }, moves)
 
+// A client reloads in race 1 and must come back by itself to its seat.
+async function refresh() {
+  const host = await open('Hosty')
+  await host.click('#bHost')
+  await screen(host, 'lobby')
+  const code = (await host.locator('#bigCode').innerText()).replace(/\s/g, '')
+  await host.check('#sizes input[value=small]')
+  const ann = await open('Ann', '#' + code)
+  await ann.click('#joinForm .primary')
+  await screen(ann, 'lobby')
+  await until(host, () => window.__sweep__.view.roster.length === 2)
+  await host.click('#bStart')
+  await Promise.all([go(host, 1), go(ann, 1)])
+
+  // boom once first, so "same attempt" cannot pass with a fresh start
+  await ann.evaluate(() => {
+    const { board: b } = window.__sweep__, canvas = document.querySelector('#board')
+    canvas.focus()
+    const press = (key, code, times = 1) => {
+      for (let i = 0; i < times; i++) for (const type of ['keydown', 'keyup']) canvas.dispatchEvent(new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true }))
+    }
+    const i = b.mines.findIndex(Boolean)
+    press('a', 'KeyA', b.w); press('w', 'KeyW', b.h)
+    press('d', 'KeyD', i % b.w); press('s', 'KeyS', Math.floor(i / b.w))
+    press(' ', 'Space')
+  })
+  await until(ann, () => document.querySelector('#tries').textContent === '2' && !window.__sweep__.field.dead)
+  await play(ann, 1)
+  const mine = () => ann.evaluate(async () => {
+    const { progress } = await import(new URL('js/board.js', location.href))
+    const s = window.__sweep__
+    return { open: [...s.field.open].map(Number), pct: Math.floor(progress(s.board, s.field.open) * 100) }
+  })
+  const seat = v => {
+    const m = v.roster.find(m => m.name === 'Ann'), r = v.race.runners.find(r => r.id === m?.id)
+    return { people: v.roster.length, runners: v.race.runners.length, wins: m?.wins, k: r?.k, open: r?.open }
+  }
+  const before = await mine()
+  await until(host, pct => window.__sweep__.view.race.runners.some(r => r.k === 2 && r.pct === pct), before.pct)
+  const was = seat(await view(host))
+
+  await ann.reload()
+  const missing = async (what, wait) => {
+    try { await wait } catch (e) {
+      const at = await ann.evaluate(() => `screen "${document.body.dataset.screen}", saved seat ${sessionStorage.getItem('sweep-seat') ?? 'none'}`)
+      throw new Error(`refresh: MISSING ${what} (${at}). ${e.message.split('\n')[0]}`)
+    }
+  }
+  await missing('auto rejoin: the reloaded page never got back into the race (main.js sweep-seat, ROUND2 UI section)',
+    ann.waitForFunction(() => document.body.dataset.screen === 'race' && window.__sweep__?.view?.race?.n === 1 && window.__sweep__.field, null, { timeout: 30000 }))
+  await missing('board rebuild: own open tiles differ after the reload (main.js)',
+    ann.waitForFunction(open => [...window.__sweep__.field.open].map(Number).join() === open, before.open.join(), { timeout: 10000 }))
+  await new Promise(ok => setTimeout(ok, 1000)) // let the returned client report, so a restarted attempt would show
+  assert.deepEqual(seat(await view(host)), was, 'refresh: MISSING kept seat on the host (race.js): people, runners, wins, attempt or open tiles changed')
+  assert.deepEqual(seat(await view(ann)), was, 'refresh: the reloaded client sees a different seat than before')
+  assert.deepEqual(await mine(), before, 'refresh: own open tiles changed after rejoining')
+}
+
 try {
   const host = await open('Hosty')
   await host.click('#bHost')
@@ -122,12 +180,18 @@ try {
   await go(late, 3)
   v = await view(late)
   assert.ok(v.race.runners.some(r => r.id === lateId), 'late joiner is in the next race')
-  assert.ok(!v.roster.some(m => m.id === bobId), 'quitter dropped')
+  // the quitter's seat is kept for 45 s: listed as away at most, never racing
+  assert.ok(!v.race.runners.some(r => r.id === bobId), 'quitter has no runner')
+  assert.ok(v.roster.every(m => m.id !== bobId || m.away), 'quitter is away or dropped')
   assert.equal(v.roster.find(m => m.id === annId).wins, 2)
 
   await host.close()
   await until(ann, () => /connection lost/i.test(document.querySelector('#errTitle').innerText))
   await shot(ann, 'lost')
+  assert.deepEqual(errors, [])
+  console.log(transport, 'match ok')
+  await Promise.all(context.pages().map(p => p.close()))
+  await refresh()
   assert.deepEqual(errors, [])
   console.log(transport, 'PASS')
 } catch (e) {

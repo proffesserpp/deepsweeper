@@ -1,5 +1,5 @@
 // Mouse, pen/touch and keyboard for the board. This only decides when a gesture is a tap, a hold or a
-// chord; the board decides what it does. When unsure, do nothing: one false open costs a whole race.
+// chord, a pinch or a pan; the board decides what it does. When unsure, do nothing: one false open costs a whole race.
 
 const HOLD = 280, SLOP = 12;
 const BUTTON_BIT = [1, 4, 2];   // event.button -> event.buttons bit (middle and right are swapped)
@@ -7,11 +7,14 @@ const MOVES = { ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1]
 const ACTS = { Space: 'open', Enter: 'open', KeyF: 'flag', KeyX: 'flag' };
 const other = m => (m === 'open' ? 'flag' : 'open');
 
-export function createInput(canvas, { pick, move, act, view }) {
+export function createInput(canvas, { pick, move, act, view, zoom, pan, zoomed }) {
   let mode = 'open', enabled = true, kb = false;  // kb: the keyboard cursor is showing
   let hover = -1, press = -1, last = -1;          // last: the tile the pointer or keyboard used last
   let mg = null;                                  // mouse gesture: { btn, tile, spoiled, up }
-  const touches = new Map();                      // pointerId -> { x, y, tile, mode, timer, dead, fired }
+  // pointerId -> { x0, y0, x, y, tile, mode, timer, dead, fired, pans }: down at x0, y0, now at x, y.
+  // dead: may not open or flag any more. It can still pan or pinch.
+  const touches = new Map();
+  let pinch = false;                              // the two fingers down are zooming
   const off = [];
   let shown = '-1 -1 -1';
 
@@ -41,6 +44,7 @@ export function createInput(canvas, { pick, move, act, view }) {
     for (const t of touches.values()) if (!t.dead && t.tile >= 0) press = t.tile;
     refresh();
   }
+  const gone = t => Math.hypot(t.x - t.x0, t.y - t.y0);
   function kill(t) { t.dead = true; clearTimeout(t.timer); }
   function clearAll() {
     for (const t of touches.values()) kill(t);
@@ -73,7 +77,8 @@ export function createInput(canvas, { pick, move, act, view }) {
     const tile = tileAt(e.clientX, e.clientY);
     const second = touches.size > 0;
     for (const o of touches.values()) kill(o);
-    const t = { x: e.clientX, y: e.clientY, tile, mode, timer: 0, dead: second || tile < 0, fired: false };
+    const t = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, tile, mode, timer: 0, dead: second || tile < 0, fired: false, pans: false };
+    pinch = false;
     touches.set(e.pointerId, t);
     canvas.setPointerCapture(e.pointerId);
     if (!t.dead) {
@@ -92,7 +97,24 @@ export function createInput(canvas, { pick, move, act, view }) {
       return;
     }
     const t = touches.get(e.pointerId);
-    if (t && !t.dead && Math.hypot(e.clientX - t.x, e.clientY - t.y) > SLOP) { kill(t); pressFrom(); }
+    if (!t) return;
+    const { x, y } = t;                             // where this finger was
+    t.x = e.clientX; t.y = e.clientY;
+    const far = gone(t) > SLOP;
+    if (far && !t.dead) { kill(t); pressFrom(); }
+    if (touches.size === 1) {
+      if (far && !t.fired && zoomed?.()) t.pans = true;
+      if (t.pans) pan?.(t.x - x, t.y - y);
+    } else if (touches.size === 2) {
+      const [a, b] = touches.values(), o = a === t ? b : a;
+      if (t.fired || o.fired) return;
+      // Both must move, and together past SLOP, so two overlapping taps do not nudge the zoom.
+      if (gone(t) && gone(o) && gone(t) + gone(o) > SLOP) pinch = true;
+      if (!pinch) return;
+      const dist = (px, py) => Math.max(1, Math.hypot(px - o.x, py - o.y));
+      zoom?.(dist(t.x, t.y) / dist(x, y), (x + o.x) / 2, (y + o.y) / 2);   // about the old middle, then follow it
+      pan?.((t.x - x) / 2, (t.y - y) / 2);
+    }
   }
   function up(e) {
     if (!enabled) return;

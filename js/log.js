@@ -3,9 +3,14 @@
 
 const STORE_KEY = 'deepsweep.log';
 const DAILY_EPOCH = Date.UTC(2026, 11, 28) / 86400000; // day 1 of the daily
+const LEVELS = [1, 2, 3, 4, 5];
 
 const pad = (n) => String(n).padStart(2, '0');
 const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
+const isLevel = (n) => Number.isInteger(n) && n >= 1 && n <= 5;
+const isKeyDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const cnt = (o, k) => (Object.hasOwn(o, k) && isCount(o[k]) ? o[k] : 0);
 
 // Local calendar day as an integer (days since 1970-01-01), from the local y/m/d only.
 function dayOf(date) {
@@ -21,6 +26,11 @@ function keyOfDay(n) {
 function seedOf(key) {
   let h = 2166136261;
   for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
+  return mix32(h);
+}
+
+// murmur3 finaliser: every input bit reaches every output bit.
+function mix32(h) {
   h ^= h >>> 16;
   h = Math.imul(h, 0x85ebca6b);
   h ^= h >>> 13;
@@ -29,18 +39,28 @@ function seedOf(key) {
   return h >>> 0;
 }
 
+// One race in three has a sighting, at a second from 12 to 40, or null. Mixed first so the
+// seed's low bits do not decide it: consecutive seeds would otherwise follow a pattern.
+export function sighting(seed) {
+  if (!Number.isSafeInteger(seed)) return null;
+  const a = mix32((seed >>> 0) ^ 0x9e3779b9);
+  if (a % 3 !== 0) return null;
+  return 12 + (mix32(a ^ 0x85ebca6b) % 29);
+}
+
 const validDate = (d) => (d instanceof Date && !Number.isNaN(d.getTime()) ? d : new Date());
 
 export function createLog(store) {
-  // Junk, a missing key or a throwing store all read as empty.
+  // Junk, a missing key or a throwing store all read as empty. Unknown fields are dropped on write.
+  const blank = () => ({ best: {}, daily: {}, sights: {}, totals: {} });
+
   function read() {
     let raw = null;
-    try { raw = store.getItem(STORE_KEY); } catch { return { best: {}, daily: {} }; }
+    try { raw = store.getItem(STORE_KEY); } catch { return blank(); }
     let data;
     try { data = JSON.parse(raw); } catch { data = null; }
-    const best = data && typeof data.best === 'object' && data.best ? data.best : {};
-    const daily = data && typeof data.daily === 'object' && data.daily ? data.daily : {};
-    return { best, daily };
+    const o = obj(data);
+    return { best: obj(o.best), daily: obj(o.daily), sights: obj(o.sights), totals: obj(o.totals) };
   }
 
   function write(next) {
@@ -61,7 +81,8 @@ export function createLog(store) {
     const n = dayOf(d);
     const key = keyOfDay(n);
     const seed = seedOf(key);
-    return { key, n, number: n - DAILY_EPOCH + 1, seed };
+    const dive = ((n - DAILY_EPOCH) % 5 + 5) % 5 + 1; // 1 to 5, cycles with the day number
+    return { key, n, number: n - DAILY_EPOCH + 1, seed, dive };
   }
 
   function best(size) {
@@ -83,7 +104,7 @@ export function createLog(store) {
   function daily(date) {
     const info = dayInfo(date);
     const { daily: d } = read();
-    return { key: info.key, number: info.number, seed: info.seed, ...entry(d, info.key) };
+    return { key: info.key, number: info.number, seed: info.seed, dive: info.dive, ...entry(d, info.key) };
   }
 
   function saveDaily(date, { tries, ms, done } = {}) {
@@ -119,5 +140,47 @@ export function createLog(store) {
     return `Deep Sweep daily #${info.number}\n${time}, ${tries} ${tries === 1 ? 'try' : 'tries'}, ${s} day streak\n${link}`;
   }
 
-  return { best, cleared, daily, saveDaily, streak, shareText };
+  // First sighting ever of a level is true. Dates are the local day the sighting was seen.
+  function sightOf(sights, level) {
+    const e = obj(Object.hasOwn(sights, String(level)) ? sights[String(level)] : null);
+    return { count: cnt(e, 'count'), first: isKeyDate(e.first) ? e.first : '' };
+  }
+
+  function saw(level, date) {
+    if (!isLevel(level)) return false;
+    const data = read();
+    const prev = sightOf(data.sights, level);
+    const first = prev.count ? prev.first : dayInfo(date).key;
+    data.sights = { ...data.sights, [String(level)]: { count: prev.count + 1, first } };
+    write(data);
+    return prev.count === 0;
+  }
+
+  function sightings() {
+    const s = read().sights;
+    return LEVELS.map((l) => sightOf(s, l));
+  }
+
+  function totalsOf(t) {
+    return { races: cnt(t, 'races'), wins: cnt(t, 'wins'), booms: cnt(t, 'booms'), clears: cnt(t, 'clears') };
+  }
+
+  function raced(r) {
+    const { won, booms, cleared: cl } = obj(r);
+    const data = read();
+    const t = totalsOf(data.totals);
+    data.totals = {
+      races: t.races + 1,
+      wins: t.wins + (won === true ? 1 : 0),
+      booms: t.booms + (isCount(booms) ? booms : 0),
+      clears: t.clears + (cl === true ? 1 : 0),
+    };
+    write(data);
+  }
+
+  function totals() {
+    return totalsOf(read().totals);
+  }
+
+  return { best, cleared, daily, saveDaily, streak, shareText, saw, sightings, raced, totals };
 }
