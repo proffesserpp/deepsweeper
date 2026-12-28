@@ -264,7 +264,8 @@ async function peerHost() {
     const id = conn.peer
     // 'raw' means we get the string as sent, so the size cap applies before any decoding.
     // A live id is never replaced: ids are public, so a second claim on one is somebody else's.
-    if (conn.serialization !== 'raw' || conns.has(id) || conns.size >= MAX_CONNS) return conn.close()
+    // Ids go into every View, so one that is no plain broker id (36 characters) could push it over HOST_MAX.
+    if (conn.serialization !== 'raw' || !/^[\w-]{8,36}$/.test(id) || conns.has(id) || conns.size >= MAX_CONNS) return conn.close()
     const c = { conn, at: Date.now() }, take = receiver(CLIENT_MAX)
     conns.set(id, c)
     conn.on('data', data => {

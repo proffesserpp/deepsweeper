@@ -1,4 +1,4 @@
-// The real game, three browsers, then a mid-race refresh with two: node test/game.e2e.mjs peer|room   (PEER_PATH as in net.e2e.mjs, project served at BASE)
+// The real game, three browsers, then a mid-race refresh and a page that sleeps through Go, with two: node test/game.e2e.mjs peer|room   (PEER_PATH as in net.e2e.mjs, project served at BASE)
 import assert from 'node:assert/strict'
 import { spawn, execSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -124,6 +124,38 @@ async function refresh() {
   assert.deepEqual(await mine(), before, 'refresh: own open tiles changed after rejoining')
 }
 
+// A client whose page is frozen through Go must still show the race's clock, and a friend who left must not count for Start.
+async function asleep() {
+  const host = await open('Hosty')
+  await host.click('#bHost')
+  await screen(host, 'lobby')
+  const code = (await host.locator('#bigCode').innerText()).replace(/\s/g, '')
+  const ann = await open('Ann', '#' + code)
+  await ann.click('#joinForm .primary')
+  await screen(ann, 'lobby')
+  await until(host, () => window.__sweep__.view.roster.length === 2 && !document.querySelector('#bStart').disabled)
+  await host.click('#bStart')
+  await until(ann, () => window.__sweep__.view?.race?.phase === 'countdown' && window.__sweep__.field)
+  await ann.evaluate(() => { const t = performance.now(); while (performance.now() - t < 6500); })
+  await until(ann, () => window.__sweep__.view.race.phase === 'go' && window.__sweep__.view.race.t > 2500)
+  await new Promise(ok => setTimeout(ok, 500))
+  const [shown, t] = await ann.evaluate(() => {
+    const [m, s] = document.querySelector('#time').textContent.split(':')
+    return [m * 60 + +s, window.__sweep__.view.race.t / 1000]
+  })
+  assert.ok(Math.abs(shown - t) < 1.6, `a page that slept through Go shows ${shown} s in a race of ${t} s`)
+  await Promise.all([host.close(), ann.close()])
+  const lone = await open('Hosty')
+  await lone.click('#bHost')
+  await screen(lone, 'lobby')
+  const again = await open('Ann', '#' + (await lone.locator('#bigCode').innerText()).replace(/\s/g, ''))
+  await again.click('#joinForm .primary')
+  await until(lone, () => !document.querySelector('#bStart').disabled)
+  await again.close()
+  await until(lone, () => window.__sweep__.view.roster.every(m => m.name !== 'Ann' || m.away))
+  await until(lone, () => document.querySelector('#bStart').disabled)
+}
+
 try {
   const host = await open('Hosty')
   await host.click('#bHost')
@@ -192,6 +224,8 @@ try {
   console.log(transport, 'match ok')
   await Promise.all(context.pages().map(p => p.close()))
   await refresh()
+  await Promise.all(context.pages().map(p => p.close()))
+  await asleep()
   assert.deepEqual(errors, [])
   console.log(transport, 'PASS')
 } catch (e) {

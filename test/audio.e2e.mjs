@@ -28,12 +28,16 @@ page.on('pageerror', e => errors.push(String(e)));
 // place sounds at exact times. window.__made counts contexts created, window.__last is the latest.
 // Math.random is seeded so the bubble counts are the same on every run.
 await page.addInitScript(() => {
+  window.__state = 'running'; window.__resume = () => Promise.resolve();
   window.__now = 0; window.__len = 88200; window.__made = 0; window.__last = null;
   let s = 12345;
   Math.random = () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   window.AudioContext = class extends OfflineAudioContext {
     constructor() { super(1, window.__len, 44100); window.__made++; window.__last = this; }
     get currentTime() { return window.__now; }
+    // an offline context is never "running"; the tests set the state they want
+    get state() { return window.__state; }
+    resume() { this.resumes = (this.resumes || 0) + 1; return window.__resume(this); }
   };
 });
 
@@ -254,6 +258,46 @@ const data = await page.evaluate(async (names) => {
     advance(200); a.play('boom'); advance(6000 - clock);
   });
 
+  // iPhone: "interrupted", resume() refused or throwing, then back on a tap or when the page is shown
+  {
+    let sources = 0, stops = 0;
+    const proto = BaseAudioContext.prototype, orig = [proto.createOscillator, proto.createBufferSource];
+    proto.createOscillator = function () { sources++; return orig[0].call(this); };
+    proto.createBufferSource = function () { sources++; return orig[1].call(this); };
+    const stop = AudioScheduledSourceNode.prototype.stop;
+    AudioScheduledSourceNode.prototype.stop = function (...a) { if (!a.length) stops++; return stop.apply(this, a); };
+    const a = window.__createAudio();
+    window.__len = 88200; window.__now = 0; a.unlock(); a.scene({ depth: 2, heat: 0 });
+    const ctx = window.__last;
+    a.play('win');
+    window.__state = 'interrupted'; ctx.onstatechange();
+    const cut = stops;
+    const s0 = sources;
+    let threw = null;
+    try {
+      window.__resume = () => Promise.reject(new Error('refused'));
+      a.unlock();
+      window.__resume = () => { throw new Error('refused'); };
+      a.unlock();
+      for (let i = 0; i < 50; i++) a.play('open');
+      advance(120000);
+    } catch (e) { threw = String(e); }
+    const piled = sources - s0;
+    window.__resume = () => { window.__state = 'running'; return Promise.resolve(); };
+    const r0 = ctx.resumes;
+    document.dispatchEvent(new Event('visibilitychange'));
+    const shown = ctx.resumes - r0, burst = sources - s0;
+    a.play('flag');
+    const after = sources - s0;
+    window.__state = 'interrupted'; a.setMuted(true); a.unlock();
+    const s1 = sources;
+    a.play('flag');
+    out.ios = { cut, threw, piled, shown, burst, after, state: window.__state, muted: a.muted, mutedPlayed: sources - s1 };
+    a.scene({ depth: 0 });
+    [proto.createOscillator, proto.createBufferSource] = orig;
+    AudioScheduledSourceNode.prototype.stop = stop;
+  }
+
   AudioParam.prototype.setTargetAtTime = origSTAV;
   AudioNode.prototype.disconnect = origDisc;
   return out;
@@ -326,6 +370,15 @@ check(data.bedHeat0.peak > 0.01 && data.bedHeat0.peak < 0.08, `bed at heat 0: pe
 check(data.bedMuted.peak === 0, `setMuted(true) silences the bed (peak ${data.bedMuted.peak})`);
 check(data.bedPlayers.peak < 0.95, `bed + 8 players + boom: peak ${data.bedPlayers.peak.toFixed(3)} < 0.95, no clipping`);
 check(data.bedPlayers.peak > data.bedPeaks[4].peak * 3, `the effects sit well over the bed (${data.bedPlayers.peak.toFixed(3)} vs bed ${data.bedPeaks[4].peak.toFixed(3)})`);
+
+console.log('\n-- interrupted (iPhone) --');
+const ios = data.ios;
+check(ios.cut > 0, `interruption cuts what was sounding (${ios.cut} sources stopped)`);
+check(ios.threw === null, `resume() refused or throwing never throws (${ios.threw})`);
+check(ios.piled === 0, `no sources made while interrupted (${ios.piled})`);
+check(ios.shown === 1 && ios.state === 'running', `page shown: resume() again (${ios.shown}), and a tap too`);
+check(ios.burst === 0 && ios.after > 0, `back with no burst (${ios.burst}), new sounds play (${ios.after})`);
+check(ios.muted === true && ios.mutedPlayed === 0, `mute stays muted through it (${ios.mutedPlayed})`);
 
 console.log(`\nmeasured: open peaks ${Math.min(...openPeaks).toFixed(3)}..${Math.max(...openPeaks).toFixed(3)}, 30 opens in 1 s peak ${data.thirty.peak.toFixed(3)}, 200 plays peak ${data.rapid?.peak?.toFixed(3)}`);
 console.log(`measured: bed peaks depth 1..5 at heat 1: ${[1, 2, 3, 4, 5].map(d => data.bedPeaks[d].peak.toFixed(3)).join(' ')}; heat 0 depth 1: ${data.bedHeat0.peak.toFixed(3)}; bubbles a minute: depth 1 ${data.perMinute[1].toFixed(1)}, depth 5 ${data.perMinute[5].toFixed(1)}`);

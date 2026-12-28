@@ -46,6 +46,7 @@ const CROSS = 9, RARE = [null,
   { size: 21, sway: [-.03, .25, 1.6], lit: 5 }, { size: 17, sway: [-.06, .5, 1.5], beat: 1.7, lit: 5 }, { size: 24, sway: [-.025, .2, 1], lit: 7 },
   { size: 19, sway: [-.02, .5, 1.8], lit: 7 }, { size: 36, sway: [-.04, .22, 1.3], lit: 7 },
 ];
+const FRAME = 1 / 60, FAST = 1 / 80;                              // seconds: about 60 pictures a second, on screens quicker than 80 Hz
 const LAMPS = 7, STIRS = 3;                                      // must match the shaders
 
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
@@ -99,7 +100,7 @@ void main() {
 }`;
 const SOLID_FRAG = `
 uniform sampler2D uTops, uMap; uniform vec2 uGrid; uniform vec3 uSun, uWater, uGlint, uEdge, uMine, uClear; uniform vec4 uBoom, uWave, uHeart;
-uniform vec3 uDay, uGlow, uLamp; uniform float uMurk, uFly, uT, uAlive, uFlow, uSky, uAway, uShine, uRim; uniform vec3 uRare; uniform vec2 uReach;
+uniform vec3 uDay, uGlow, uLamp; uniform float uMurk, uFly, uT, uAlive, uFlow, uSky, uAway, uShine, uRim, uRich; uniform vec3 uRare; uniform vec2 uReach;
 varying vec3 vP, vN, vC; varying vec2 vUv2; varying float vFade;
 #ifdef SEA
   varying float vGlow;
@@ -130,7 +131,7 @@ void main() {
     vec4 e = vec4(f.x, 1. - f.x, f.y, 1. - f.y);
     close = min(dot(clamp(h, 0., 1.) * exp(-e * e * 16.), vec4(.55)), .7) * (1. - wall);
     close = max(close, wall * .55 * exp(-max(vP.y - top(id), 0.) * 4.)) * (1. - uFly);
-    glint = web(vP.xz * .16 + 7., uT * 2.2) * lit * (1. - shadow) * (1. + .5 * clamp(vP.y, -1., 0.)); // less of it on the ledges, where the digits are
+    if (uRich > 0.) glint = uRich * web(vP.xz * .16 + 7., uT * 2.2) * lit * (1. - shadow) * (1. + .5 * clamp(vP.y, -1., 0.)); // less of it on the ledges, where the digits are
   #endif
   vec3 col = c * (.42 + wall * 3.4 + .78 * lit * (1. - shadow)) * (1. - close);
   col += uGlint * glint * .24 * (.3 + .7 * uSky);
@@ -181,7 +182,7 @@ void main() {
 
 const WATER_VERT = 'varying vec2 vP; void main() { vec4 w = modelMatrix * vec4(position, 1.); vP = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }';
 const WATER_FRAG = `
-uniform float uT, uDrift, uSky, uMist, uFlow, uRush, uFall; uniform vec2 uSpan, uUnder; uniform vec3 uWater, uAbyss, uGlint, uGlow, uLampC[7]; uniform vec4 uLamps[7]; varying vec2 vP;
+uniform float uT, uDrift, uSky, uMist, uFlow, uRush, uFall, uRich; uniform vec2 uSpan, uUnder; uniform vec3 uWater, uAbyss, uGlint, uGlow, uLampC[7]; uniform vec4 uLamps[7]; varying vec2 vP;
 ${NOISE}
 ${WEB}
 ${STIR}
@@ -189,16 +190,17 @@ void main() {
   vec2 v = vP / uSpan;
   float pool = exp(-dot(v + vec2(.35, .45), v + vec2(.35, .45)) * .9);
   vec3 c = mix(uAbyss, uWater, .35 + .65 * pool * uSky);
-  c += uGlint * (web(vP * .055, uDrift) * .2 * (1. + uFlow) + .05) * (.25 + pool) * uSky;
+  float waves = uRich > 0. ? uRich * web(vP * .055, uDrift) : 0.;
+  c += uGlint * (waves * .2 * (1. + uFlow) + .05) * (.25 + pool) * uSky;
   #ifdef LIVING
-  float fog = sin(vP.x * .1 + sin(vP.y * .09 + uDrift * .06) * 1.7) * sin(vP.y * .11 + sin(vP.x * .07 - uDrift * .05) * 1.9);
+  float fog = uRich > 0. ? uRich * sin(vP.x * .1 + sin(vP.y * .09 + uDrift * .06) * 1.7) * sin(vP.y * .11 + sin(vP.x * .07 - uDrift * .05) * 1.9) : 0.;
   c += uGlow * uMist * (.25 + smoothstep(-.3, 1., fog)) * (1. + uFlow * .8);
   c += uGlow * stir(vP * .6) * .05;
   for (int i = 0; i < 7; i++) if (uLamps[i].w > 0.) { vec2 d = vP - uLamps[i].xy; float r = dot(d, d) * uLamps[i].z; c += uLampC[i] * uLamps[i].w * exp(-r) / (1. + r * 4.); }
   // falling: layers of water open up from the point right below the eye
-  if (uRush > .001) for (int i = 0; i < 3; i++) {
+  if (uRush * uRich > .001) for (int i = 0; i < 3; i++) {
     float f = fract(uFall * .8 + float(i) / 3.);
-    c += (uGlint * .13 + uGlow * .035) * web((vP - uUnder) * .5 * exp2(-f * 4.) + float(i) * 7., uT) * sin(f * 3.1416) * uRush;
+    c += (uGlint * .13 + uGlow * .035) * web((vP - uUnder) * .5 * exp2(-f * 4.) + float(i) * 7., uT) * sin(f * 3.1416) * uRush * uRich;
   }
   #endif
   gl_FragColor = vec4(c, 1.);
@@ -309,7 +311,8 @@ function paintDigits(canvas) {
   g.setTransform(1, 0, 0, 1, 0, 0);
 }
 
-export function createRenderer(canvas) {
+// auto: draw simpler when the device cannot keep up. Off under test drivers: software GL is always slow, and pictures must repeat.
+export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   const calmQuery = matchMedia('(prefers-reduced-motion: reduce)');
   const scene = new THREE.Scene(); scene.name = 'Scene';
@@ -334,7 +337,7 @@ export function createRenderer(canvas) {
     uT: { value: 0 }, uTops: { value: topsTex }, uGrid: { value: new THREE.Vector2(1, 1) }, uSun: { value: new THREE.Vector3(-.42, 1, -.55).normalize() },
     uMine: { value: C.mine }, uClear: { value: C.clear },
     uBoom: { value: new THREE.Vector4(0, 0, 0, 0) }, uWave: { value: new THREE.Vector4(0, 0, 0, 0) }, uFly: { value: 0 }, uSpan: { value: new THREE.Vector2(10, 10) },
-    uPx: { value: 30 }, uEye: { value: 40 }, uDrift: { value: 0 }, uFlow: { value: 0 }, uRush: { value: 0 }, uFall: { value: 0 }, uUnder: { value: new THREE.Vector2() }, uAway: { value: 0 }, uRare: { value: new THREE.Vector3() }, uReach: { value: new THREE.Vector2() },
+    uPx: { value: 30 }, uEye: { value: 40 }, uDrift: { value: 0 }, uFlow: { value: 0 }, uRush: { value: 0 }, uFall: { value: 0 }, uUnder: { value: new THREE.Vector2() }, uAway: { value: 0 }, uRich: { value: 1 }, uRare: { value: new THREE.Vector3() }, uReach: { value: new THREE.Vector2() },
     uStir: { value: Array.from({ length: STIRS }, () => new THREE.Vector4()) },
     uLamps: { value: Array.from({ length: LAMPS }, () => new THREE.Vector4()) }, uLampC: { value: Array.from({ length: LAMPS }, () => new THREE.Color()) },
   };
@@ -462,7 +465,9 @@ export function createRenderer(canvas) {
   let W = 1, H = 1, tile = 30, midX = 0, midY = 0, eyeH = 40, eyeX = 0, eyeZ = 0, aimX = 0, aimZ = 0, driftX = 0, driftZ = 0, insets = null;
   // zoom: tile, midX and midY are what is on screen, fit, baseX and baseY the whole board. pan: the board point in the middle, goal: where zoom eases to
   let mag = 1, goal = 0, panX = 0, panZ = 0, fit = 30, baseX = 0, baseY = 0;
-  const snap = n => Math.round(n * renderer.getPixelRatio()) / renderer.getPixelRatio();
+  // grain: the screen's own pixels. The board is laid out on them even when fewer are drawn, so it never moves when cap goes down.
+  let grain = 1, cap = 2;
+  const snap = n => Math.round(n * grain) / grain;
   function layout() {
     const l = insets?.left || 0, r = insets?.right || 0, t = insets?.top || 0, b = insets?.bottom || 0;
     const wide = W - l - r > H - t - b;
@@ -473,28 +478,28 @@ export function createRenderer(canvas) {
       tops.fill(-20); U.uGrid.value.set(cols, rows);
     } else if (wide) { cols = 18; rows = 12; } else { cols = 12; rows = 18; }
     fit = Math.max(4, Math.min((W - l - r) / (cols + EDGE * 2), (H - t - b) / (rows + EDGE * 2)));
-    fit = Math.floor(fit * renderer.getPixelRatio()) / renderer.getPixelRatio(); // whole pixels: every gap equally wide
+    fit = Math.floor(fit * grain) / grain; // whole pixels: every gap equally wide
     baseX = snap(l + (W - l - r) / 2); baseY = snap(t + (H - t - b) / 2);
     const sx = W / 2 / fit, sz = H / 2 / fit;
     U.uSpan.value.set(sx, sz);
-    zoomTo(mag); snowU.uHalf.value.set(W, H).multiplyScalar(renderer.getPixelRatio() / 2);
+    zoomTo(mag);
     water.scale.set(sx * 9, 1, sz * 9);
     wake(.1);
   }
   // a crop of the same picture: the eye stays, so every line of sight does too. The board always covers the place it fills at 1.
   function zoomTo(m, x = panX, z = panZ) {
     const free = (1 - 1 / m) / 2;
-    mag = m; tile = fit * m; U.uPx.value = tile * renderer.getPixelRatio();
+    mag = m; tile = fit * m; U.uPx.value = tile * renderer.getPixelRatio(); snowU.uHalf.value.set(W, H).multiplyScalar(renderer.getPixelRatio() / 2);
     panX = clamp(x, -cols * free, cols * free); panZ = clamp(z, -rows * free, rows * free);
     midX = snap(baseX - panX * tile); midY = snap(baseY - panZ * tile);
   }
   function zoomBy(factor, clientX, clientY) {
     if (!(factor > 0)) return;
     const box = canvas.getBoundingClientRect(), m = clamp(mag * factor, 1, ZOOM), k = 1 / tile - 1 / (fit * m);
-    goal = 0; zoomTo(m, panX + (clientX - box.left - baseX) * k, panZ + (clientY - box.top - baseY) * k);
+    touched = true; goal = 0; zoomTo(m, panX + (clientX - box.left - baseX) * k, panZ + (clientY - box.top - baseY) * k);
   }
-  const panBy = (dx, dy) => zoomTo(mag, panX - dx / tile, panZ - dy / tile);
-  function setZoom(m) { goal = clamp(+m || 1, 1, ZOOM); if (calmQuery.matches) zoomTo(goal); }
+  const panBy = (dx, dy) => { touched = true; zoomTo(mag, panX - dx / tile, panZ - dy / tile); };
+  function setZoom(m) { touched = true; goal = clamp(+m || 1, 1, ZOOM); if (calmQuery.matches) zoomTo(goal); }
   function glide(dt, cursor) {
     if (goal) { const m = lerp(goal, mag, Math.exp(-dt * 9)); if (Math.abs(m - goal) < .002) { zoomTo(goal); goal = 0; } else zoomTo(m); }
     if (cursor < 0 || cursor >= cells || mag === 1) return;
@@ -503,12 +508,13 @@ export function createRenderer(canvas) {
   }
   function resize(to) {
     if (to) insets = to;
-    const w = canvas.clientWidth || innerWidth, h = canvas.clientHeight || innerHeight, ratio = Math.min(devicePixelRatio || 1, 2);
+    const w = canvas.clientWidth || innerWidth, h = canvas.clientHeight || innerHeight;
+    grain = Math.min(devicePixelRatio || 1, 2); const ratio = Math.min(grain, cap);
     const changed = w !== W || h !== H || ratio !== renderer.getPixelRatio();
     W = w; H = h;
     if (changed) { renderer.setPixelRatio(ratio); renderer.setSize(W, H, false); }
     layout();
-    if (changed && board) draw(); // setSize wipes the canvas after this frame was drawn: without this it flashes black
+    if (changed && board) paint(); // setSize wipes the canvas after this frame was drawn: without this it flashes black
   }
   function aim(dt) {
     eyeH = look.height * Math.max(cols, rows);
@@ -561,7 +567,7 @@ export function createRenderer(canvas) {
   // ---------- events ----------
   function onEvent(ev, f) {
     if (!board) return;
-    field = f;
+    field = f; touched = true;
     switch (ev.type) {
       case 'open':
         if (!ev.cells.length) break;
@@ -810,13 +816,39 @@ export function createRenderer(canvas) {
     }
   }
 
+  // ---------- how often, and how well ----------
+  let touched = false, cursorWas = -1, held = 0, due = 0, firstAt = 0, drawnAt = 0, spent = 0, frames = 0, even = 0, simpler = false;
+  // Called on every refresh of the screen. A skipped call hands its dt to the next picture; anything the player did is drawn at once.
   function draw({ dt = 0, hover = -1, press = -1, cursor = -1, flow = 0 } = {}) {
-    dt = clamp(dt || 0, 0, .1);
+    dt = clamp(dt || 0, 0, .1); held = Math.min(held + dt, .1); due -= dt;
+    if (dt && dt < FAST && due > .002 && !touched && hover === hovered && press === pressed && cursor === cursorWas) return;
+    due = clamp(due, -FRAME, 0) + FRAME; touched = false; cursorWas = cursor;
+    if (auto) measure();
+    paint(held, hover, press, cursor, flow); held = 0;
+  }
+  // An even 30 a second is a browser holding back (iPhone low power mode), or a phone that copes: both keep the sharp picture.
+  function measure() {
+    const now = performance.now(), gap = now - drawnAt;
+    firstAt ||= now; drawnAt = now;
+    if (document.hidden || gap > 250 || now - firstAt < 1000) return;
+    spent += gap; frames++; if (gap > 31 && gap < 36) even++;
+    if (spent < 1500) return;
+    if (spent / frames > 24 && even < frames * .9) lower();
+    spent = frames = even = 0;
+  }
+  // one step down, for good. Only ever right before a paint: a new pixel ratio wipes the canvas.
+  function lower() {
+    const ratio = renderer.getPixelRatio();
+    if (ratio > 1) { cap = ratio > 1.5 ? 1.5 : 1; renderer.setPixelRatio(cap); zoomTo(mag); } else simpler = true;
+  }
+
+  function paint(dt = 0, hover = -1, press = -1, cursor = -1, flow = 0) {
+    if (simpler) U.uRich.value = Math.max(0, U.uRich.value - dt); // the extras fade out over a second
     calm = calmQuery.matches;
     time += dt; U.uT.value = calm ? 20 : time;
     glide(dt, cursor); aim(dt); changeDepth(dt); drawFlow(dt, flow); drawDeep(); drawRare();
     water.material = rare || U.uAlive.value + U.uRush.value + flowing > .01 ? living : plain;
-    snowGeo.setDrawRange(0, SNOW + Math.round(GLOWING * Math.min(1, U.uAlive.value + U.uRush.value)));
+    snowGeo.setDrawRange(0, Math.round((SNOW + GLOWING * Math.min(1, U.uAlive.value + U.uRush.value)) * (.4 + .6 * U.uRich.value)));
     const since = time - boomAt, blast = boomAt >= 0;
     U.uFly.value = blast && !calm ? clamp(since * 8, 0, 1) : 0;
     U.uBoom.value.set(ringX, 1.2, ringZ, blast && !calm ? 7 * Math.exp(-since * 5) : 0);

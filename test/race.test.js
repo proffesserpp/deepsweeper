@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHost, raceEvents, COUNTDOWN, GRACE, OVER, WINS, MAX_PLAYERS } from '../js/race.js'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
+import { createHost, raceEvents, COUNTDOWN, GRACE, OVER, RESTART, WINS, MAX_PLAYERS } from '../js/race.js'
 import { makeBoard, createField, packOpen } from '../js/board.js'
 import { FLAGS } from '../js/flags.js'
 import { BOT_SAYS, REACTIONS } from '../js/content.js'
@@ -473,4 +475,38 @@ test('away: kept 45 s in the lobby, wins and winner follow on the podium, a full
   const many = Object.fromEntries('bcdefgh'.split('').map(id => [id, {}]))
   sit(full, many)
   assert.ok(!ids(full.tick(1)).includes('a'), 'then the away seat')
+})
+
+test('attempts rise no faster than booms can happen, and never too slow for an honest player', () => {
+  const { h, goAt, v } = game()
+  const empty = packOpen(new Uint8Array(boardOf(v).mines.length))
+  let r
+  for (let i = 1; i <= 100; i++) {
+    const k = 1 + Math.floor(i * 100 / RESTART) // b booms the moment each board is up
+    send(h, ['a', 'b'], { a: rep(v, 0, { k: (r?.k ?? 1) + 5, open: empty }), b: rep(v, 0, { k, open: empty }) })
+    const now = h.tick(goAt + i * 100)
+    r = run(now, 'a')
+    assert.equal(run(now, 'b').k, k)
+  }
+  assert.ok(r.k <= 6 + 10000 / RESTART, 'k ' + r.k)
+})
+
+test('reports in the lobby are not kept', async () => {
+  setFlagsFromString('--expose-gc')
+  const h = createHost(ME)
+  const ref = (() => { const d = peer('a'); h.peers(new Map([['a', d]])); return new WeakRef(d) })()
+  h.peers(peers())
+  h.tick(0)
+  await new Promise(ok => setTimeout(ok))
+  runInNewContext('gc')()
+  assert.equal(ref.deref(), undefined)
+})
+
+test('raceEvents: back in the seat under a new id is not leaving', () => {
+  const h = createHost(ME)
+  sit(h, { a: { seat: SEAT }, c: {} })
+  h.start(0, 7)
+  const prev = h.tick(COUNTDOWN)
+  sit(h, { a: { seat: SEAT }, b: { name: 'a', seat: SEAT }, c: {} })
+  assert.deepEqual(raceEvents(prev, h.tick(COUNTDOWN + 100)), [{ type: 'joined', id: 'b' }])
 })

@@ -204,6 +204,11 @@ export function createAudio() {
     release(v);
   }
 
+  // Safari can leave the context "interrupted" (a call, the lock screen) and can refuse resume(): ask again on the next tap or return.
+  function wake() {
+    try { ctx.resume?.()?.catch?.(() => {}); } catch {}
+  }
+
   function applyScene() {
     if (!bed) return;
     const t = ctx.currentTime, k = depth || 1, on = depth > 0 && !paused;
@@ -225,7 +230,7 @@ export function createAudio() {
   function bubbleTick() {
     bubbleTimer = 0;
     if (!bed || depth === 0 || paused) return;
-    try { bubble(); } catch {}
+    if (ctx.state === 'running') try { bubble(); } catch {} // a stopped clock would save them all up
     startBubbles();
   }
 
@@ -265,14 +270,18 @@ export function createAudio() {
       globalThis.document?.addEventListener?.('visibilitychange', () => {
         paused = !!globalThis.document.hidden;
         applyScene();
+        if (!paused) wake();
       });
+      // cut what was sounding, so its tail does not play when the sound comes back
+      ctx.onstatechange = () => { if (ctx.state !== 'running') while (voices.length) steal(voices[0]); };
       applyScene();
     }
-    ctx.resume?.()?.catch?.(() => {}); // iOS Safari: must run inside a user gesture
+    wake(); // iOS Safari: the first one must run inside a user gesture
   }
 
   function play(name, power = 1, flow = 0) {
-    if (!ctx || muted || typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(SOUNDS, name)) return;
+    // not running: drop the sound rather than queue it on a stopped clock
+    if (!ctx || ctx.state !== 'running' || muted || typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(SOUNDS, name)) return;
     try {
       const sighting = name === 'sighting'; // its second argument is the level, not a power
       const p = sighting ? Math.round(clamp(num(power, 1), 1, 5)) : clamp(num(power, 1), 0, 1);

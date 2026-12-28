@@ -22,7 +22,7 @@ export const BOT_SAYS = { boom: [1, 2, 6], clear: [3, 5, 0], over: [0, 5, 7] };
 export const TIPS = [
   'The number on a tile counts the mines in the eight tiles touching it.',
   'A 1 with only one closed tile next to it means that tile is a mine.',
-  'If every closed tile next to a 1 is also next to a 2, the 2 needs one more mine, so its extra closed tile is one.',
+  'If a 1\'s closed tiles all touch a 2, and the 2 has one more closed tile, that tile is a mine.',
   'A 0 opens every tile around it, so one good tap can clear a whole area.',
   'Flag a mine before you forget it. Hold a tile on a phone, or right-click on a laptop.',
   'Tap a number whose flags already match it to open the rest of its neighbours in one go.',
@@ -32,6 +32,11 @@ export const TIPS = [
   'Your board starts with a patch already open, so you are never guessing on the first move.',
   'Careful with wrong flags. Tap a number that counts one and it can open a real mine.',
   'Check the edge of your open area first. Most of the easy moves are right next to what you cleared.',
+  'On a phone, pinch to zoom in on the board. Pinch back out to see all of it.',
+  'Press 1 to 8 for a quick reaction. Everyone in the room sees it.',
+  'A refresh keeps your seat in the room, so you can jump straight back in.',
+  'The daily dive is one board a day, the same for everyone. Beat the clock.',
+  'Keep an eye out for sightings. About one race in three has one, 12 to 40 seconds in.',
 ];
 
 const LINES = {

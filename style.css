@@ -133,6 +133,20 @@ claude-share:empty { display: contents; }
 #lobby { --pb: calc(var(--sp-4) + var(--safe-b)); scroll-padding-bottom: 11rem; } /* 11rem: focus stays clear of the dock */
 .dock { position: sticky; bottom: calc(-1 * var(--pb)); margin-top: auto; padding-block: var(--sp-3) var(--pb); background: var(--deep); }
 
+/* scan to join: dark on white whatever the theme, and never under 240px of code */
+#qrDialog { margin: auto; max-width: calc(100% - var(--sp-4)); max-height: calc(100% - var(--sp-4)); border: 0; border-radius: var(--r-3); background: var(--surface); color: var(--text); box-shadow: var(--lift-2); }
+#qrDialog[open] { animation: tile var(--dur-2) var(--ease-out) backwards; }
+#qrDialog::backdrop { background: var(--scrim); }
+#qrDialog .sheet { display: grid; justify-items: center; gap: var(--sp-3); padding: var(--sp-4); }
+svg#qrArt { width: min(22.5rem, 100vw - 4rem, 100dvh - 11rem); height: auto; aspect-ratio: 1; border-radius: var(--r-1); stroke: none; }
+.qr-code { font: 700 2rem/1.2 var(--font-display); letter-spacing: .3em; margin-right: -.3em; }
+@media (max-height: 540px) and (orientation: landscape) {
+  #qrDialog .sheet { grid-template-columns: auto auto; align-items: center; column-gap: var(--sp-5); }
+  svg#qrArt { grid-row: span 2; width: min(22.5rem, 100dvh - 3.5rem); }
+  .qr-code { align-self: end; }
+  #bQrClose { align-self: start; }
+}
+
 /* away: the seat is kept, the person is not here */
 #roster li.away > :not(.say), #rivals li.away > :not(.say), #steps li.away > img, #steps li.away > b, #rest li.away { opacity: .45; }
 #rivals li.away { opacity: 1; }
@@ -157,6 +171,7 @@ claude-share:empty { display: contents; }
 .leaveRow { justify-content: center; }
 [popover]#reactions { position: fixed; inset: auto; margin: 0; width: min(21rem, 100% - 16px); padding: var(--sp-2); border: 0; border-radius: var(--r-2); background: var(--surface); box-shadow: var(--lift-2); grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
 #reactions:popover-open { display: grid; animation: tile var(--dur-2) var(--ease-out) backwards; }
+@supports not selector(:popover-open) { #reactions { display: grid; z-index: 9; } }
 #reactions .btn { min-height: 44px; padding: var(--sp-1); font-size: var(--fs-label); white-space: nowrap; box-shadow: var(--lit); }
 body.daily .react { display: none; }
 

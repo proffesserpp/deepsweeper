@@ -92,6 +92,7 @@ for (const e of [document.documentElement, ...$$('[data-inset]')]) sizes.observe
 function setScreen(name) {
   if (document.body.dataset.screen === name) return;
   document.body.dataset.screen = name;
+  $('#qrDialog').close();
   const id = name === 'race' ? 'hud' : name;
   for (const s of $$('.screen')) s.hidden = s.id !== id;
   document.activeElement?.blur();
@@ -109,11 +110,14 @@ function setScreen(name) {
 
 let menuView = '';
 function show(v) {
-  const changed = v !== menuView;
+  const prev = menuView, changed = v !== prev;
+  const back = v === 'home' && prev && (changed || document.body.dataset.screen !== 'menu');
   menuView = v;
   if (v === 'home') paintDaily();
   for (const e of $$('[data-v]')) e.hidden = !e.dataset.v.split(' ').includes(v);
   setScreen('menu');
+  // going home hides whatever was focused: land on the button that led away
+  if (back) return $({ log: '#bLog', daily: '#bDaily', join: '#bJoin' }[prev] ?? '#bHost').focus({ preventScroll: true });
   if (!changed) return;
   const target = { log: '#logTitle', daily: '#dailyTitle', join: '#joinForm .primary', error: '#errTitle', busy: '[data-v="busy"] .back' }[v];
   if (target) $(target).focus({ preventScroll: true });
@@ -267,6 +271,7 @@ function newRace(v) {
   const mine = r.runners.some((x) => x.id === myId());
   L = { n: r.n, seed: r.seed, k: 1, board: null, field: null, goAt: 0, ms: 0, boomAt: 0, next: null, phase: '', count: 0, cards: new Map(), blank: { ...SIZES[v.size], mines: new Uint8Array(SIZES[v.size].w * SIZES[v.size].h) } };
   document.body.classList.toggle('watching', !mine);
+  if (!mine && $('#mode').contains(document.activeElement)) canvas.focus({ preventScroll: true });
   $('#result').hidden = true;
   $('#callout').textContent = '';
   const me = r.runners.find((x) => x.id === myId());
@@ -614,6 +619,8 @@ function renderLobby(v) {
       }));
     }
     $('#bCopy').textContent = window.claude?.use ? 'Copy room code' : 'Copy invite link';
+    $('#bInvite').hidden = !canShare() || !!window.claude; // inside Claude the link would not work
+    $('#bQr').hidden = !!window.claude;
   }
   $('#count').textContent = `Racers, ${v.roster.length} of ${MAX_PLAYERS}`;
   const focused = document.activeElement?.dataset?.bot;
@@ -641,8 +648,9 @@ function renderLobby(v) {
   for (const r of $$('#sizes input')) { r.checked = r.value === v.size; r.disabled = !boss; }
   $('#bAddBot').hidden = !boss || v.roster.length >= MAX_PLAYERS;
   $('#bStart').hidden = !boss;
-  $('#bStart').disabled = v.roster.length < 2;
-  $('#bStart').textContent = v.roster.length < 2 ? 'Add a bot, or wait for friends' : 'Start the race';
+  const alone = v.roster.filter((p) => !p.away).length < 2;
+  $('#bStart').disabled = alone;
+  $('#bStart').textContent = alone ? 'Add a bot, or wait for friends' : 'Start the race';
   $('#waiting').hidden = boss;
 }
 
@@ -703,6 +711,8 @@ function showDaily(date, lesson) {
   $('#dailyText').textContent = `Cleared in ${d.tries} ${d.tries === 1 ? 'try' : 'tries'}. ${log.streak(date)} day streak.`;
   drawLesson($('#dailyCoach'), lesson);
   $('#shareField').hidden = true;
+  $('#bSend').hidden = !canShare();
+  $('#bShare').classList.toggle('primary', !canShare());
   show('daily');
 }
 
@@ -751,6 +761,11 @@ const says = new Map(); // id -> { i, until }
 // counts from the clock, so what I say after a refresh is still news to the host
 let mySay = null, sayN = Math.floor(Date.now() / 1000) % 1e9, saidAt = -1e9;
 const pop = $('#reactions');
+// Safari 16 and Firefox before 125 have no popover: there the box is shown and hidden by hand
+const noPop = !pop.showPopover;
+pop.hidden = noPop;
+const popOpen = () => (noPop ? !pop.hidden : pop.matches(':popover-open'));
+const closePop = () => { if (noPop) pop.hidden = true; else pop.hidePopover(); };
 
 function hear(id, i) {
   if (!REACTIONS[i]) return;
@@ -777,7 +792,7 @@ function react(i) {
   if (!view || mode === 'daily' || now - saidAt < 1500) return;
   saidAt = now;
   mySay = [i, ++sayN];
-  pop.hidePopover?.();
+  closePop();
   hear(myId(), i);
   if (host) sync();
   else session?.publish(report());
@@ -792,11 +807,12 @@ pop.replaceChildren(...REACTIONS.map((line, i) => {
 }));
 // The tap that closes the phrases must not also open a tile under them.
 addEventListener('pointerdown', (e) => {
-  if (e.target !== canvas || !pop.hidePopover || !pop.matches(':popover-open')) return;
+  if (e.target !== canvas || !popOpen()) return;
   e.stopPropagation();
-  pop.hidePopover();
+  closePop();
 }, { capture: true });
 for (const b of $$('.react')) b.addEventListener('click', () => {
+  if (noPop) pop.hidden = !pop.hidden;
   // open beside the button that asked, above it when it sits low
   const r = b.getBoundingClientRect(), w = Math.min(336, innerWidth - 16), h = 112;
   pop.style.left = `${clamp(r.left, 8, innerWidth - w - 8)}px`;
@@ -851,6 +867,8 @@ function onView(v) {
       if (r.phase === 'over') { L.boomAt = 0; showResult(v); logRace(v); }
       L.phase = r.phase;
     }
+    // a page that slept through Go starts its clock late: the host's clock corrects it
+    if (r.phase === 'go' && mode !== 'daily' && L.goAt) L.goAt = Math.min(L.goAt, performance.now() - r.t);
     if (r.phase === 'over') {
       const last = v.roster.some((p) => p.wins >= WINS);
       text('#resNext', `${last ? 'Final standings' : 'Next race'} in ${Math.ceil(r.t / 1000)}`);
@@ -924,7 +942,9 @@ function paintZoom() {
   const board = L?.board ?? L?.watch?.board;
   if (!renderer || !board) return;
   const zoom = renderer.zoom(), b = $('#bZoom');
-  b.hidden = !coarse.matches || (zoom <= 1.001 && renderer.rectOf(board.start[0]).w >= 32);
+  const hide = !coarse.matches || (zoom <= 1.001 && renderer.rectOf(board.start[0]).w >= 32);
+  if (hide && document.activeElement === b) canvas.focus({ preventScroll: true });
+  b.hidden = hide;
   b.setAttribute('aria-pressed', String(zoom > 1.001));
 }
 
@@ -1060,7 +1080,7 @@ async function hostGame() {
     stayAwake();
     s.onClose(() => lost('lost'));
     makeHost('host', 0);
-    s.onPeers((map) => { host?.peers(map); sync(); });
+    s.onPeers((map) => host?.peers(map)); // the 100 ms loop syncs: a flood of messages must not redraw each time
     location.hash = s.code; // not replaceState: the Claude page only mirrors a real hash change into its share link
   } catch (e) {
     console.error(e);
@@ -1096,7 +1116,8 @@ function cleanView(v) {
 
 function onHostState(raw) {
   if (mode !== 'client') return;
-  const v = cleanView(raw);
+  let v = null;
+  try { v = cleanView(raw); } catch {} // junk that cannot even be read as text
   if (!v) return;
   lastRecv = performance.now();
   dropAt = 0;
@@ -1196,7 +1217,6 @@ function applyMute() {
 }
 applyMute();
 for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => { audio.unlock(); bed(); }, { capture: true }); // every time: iPhones refuse some, and drop audio after a call
-for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => audio.unlock(), { capture: true });
 document.addEventListener('click', (e) => { if (e.target.closest('.btn, #mode button')) audio.play('click'); });
 const on = (sel, fn) => { for (const b of $$(sel)) b.addEventListener('click', fn); };
 
@@ -1237,11 +1257,45 @@ on('.leave', () => {
   leave();
 });
 
-on('#bCopy', async () => {
+const inviteLink = () => `${location.origin}${location.pathname}${location.search}#${session.code}`;
+const copyInvite = () => copy(window.claude?.use ? session.code : inviteLink(), $('#copyText'), 'Copied. Send it to your friends.');
+on('#bCopy', () => { if (session) copyInvite(); });
+const copyResult = () => copy(shared, $('#shareField'), 'Copied.');
+on('#bShare', copyResult);
+on('#bInvite', () => { if (session) share({ title: 'Deep Sweep', text: `Race me at Deep Sweep. Room code ${session.code}.`, url: inviteLink() }, copyInvite); });
+on('#bSend', () => share({ text: shared }, copyResult));
+
+const canShare = () => matchMedia('(pointer: coarse)').matches && !!navigator.share;
+// Closing the sheet is a choice. Any other refusal falls back to copy. InvalidStateError: a sheet is already up.
+async function share(data, fallback) {
+  try {
+    await navigator.share(data);
+  } catch (e) {
+    if (e?.name !== 'AbortError' && e?.name !== 'InvalidStateError') fallback();
+  }
+}
+
+const qrDialog = $('#qrDialog');
+on('#bQr', async () => {
   if (!session) return;
-  copy(window.claude?.use ? session.code : `${location.origin}${location.pathname}${location.search}#${session.code}`, $('#copyText'), 'Copied. Send it to your friends.');
+  const { code } = session;
+  let q = null;
+  try { q = (await import('./qr.js')).qr(inviteLink()); } catch (e) { console.error(e); }
+  if (session?.code !== code || document.body.dataset.screen !== 'lobby' || qrDialog.open) return;
+  if (!q) return toast('No QR for this link. Copy it instead.');
+  let d = '';
+  for (let y = 0; y < q.size; y++) for (let x = 0; x < q.size; x++) if (q.dark(x, y)) d += `M${x} ${y}h1v1h-1z`;
+  const art = $('#qrArt'), side = q.size + 8; // 4 modules of white all round
+  art.setAttribute('viewBox', `-4 -4 ${side} ${side}`);
+  art.setAttribute('aria-label', `QR code to join room ${code}`);
+  for (const [k, v] of [['x', -4], ['y', -4], ['width', side], ['height', side]]) art.firstElementChild.setAttribute(k, v);
+  art.lastElementChild.setAttribute('d', d);
+  $('#qrCode').textContent = code;
+  qrDialog.showModal();
 });
-on('#bShare', () => copy(shared, $('#shareField'), 'Copied.'));
+on('#bQrClose', () => qrDialog.close());
+qrDialog.addEventListener('click', (e) => { if (e.target === qrDialog) qrDialog.close(); }); // the backdrop: the sheet fills the box
+qrDialog.addEventListener('close', () => $('#bQr').focus({ preventScroll: true })); // a no-op once the lobby is gone
 
 async function copy(value, field, done) {
   try {

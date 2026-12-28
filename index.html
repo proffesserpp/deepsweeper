@@ -7,6 +7,12 @@
 <meta name="description" content="Minesweeper, but it's a race. Play friends from a link, or bots.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0c151b">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Deep Sweep">
+<meta property="og:description" content="Minesweeper, but it's a race.">
+<meta property="og:url" content="https://proffesserpp.github.io/deepsweeper/">
+<meta property="og:image" content="https://proffesserpp.github.io/deepsweeper/icons/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c151b'/%3E%3Cg fill='%23eaf3f4'%3E%3Ccircle cx='16' cy='16' r='7'/%3E%3Cpath d='M15 4h2v24h-2zM4 15h24v2H4zM7.5 9 9 7.500 24.500 23 23 24.500zM23 7.500 24.500 9 9 24.500 7.500 23z'/%3E%3C/g%3E%3Ccircle cx='13.500' cy='13.500' r='2' fill='%23ff6b4a'/%3E%3C/svg%3E">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -74,6 +80,7 @@
     <p id="dailyTime"></p>
     <p id="dailyText"></p>
     <div id="dailyCoach"></div>
+    <button id="bSend" class="btn primary" hidden>Share result</button>
     <button id="bShare" class="btn primary">Copy result</button>
     <input id="shareField" readonly aria-label="Your result, to copy" hidden>
     <button id="bBots" class="btn">Race the bots</button>
@@ -103,10 +110,12 @@
   <div class="stack invite rise" style="--i:1">
     <p id="bigCode" class="code" aria-label="Room code"></p>
     <div class="pair">
+      <button id="bInvite" class="btn" hidden>Share invite</button>
       <button id="bCopy" class="btn">Copy invite link</button>
       <claude-share></claude-share>
     </div>
     <input id="copyText" readonly aria-label="Invite text to copy" hidden>
+    <button id="bQr" class="btn ghost" aria-haspopup="dialog" hidden>Show QR</button>
   </div>
   <fieldset id="sizes" class="seg rise" style="--i:2">
     <legend>Board</legend>
@@ -199,6 +208,13 @@
   </div>
 </section>
 
+<dialog id="qrDialog" aria-label="Scan to join">
+  <div class="sheet">
+    <svg id="qrArt" role="img" shape-rendering="crispEdges"><rect fill="#fff"/><path fill="#000"/></svg>
+    <p id="qrCode" class="qr-code"></p>
+    <button id="bQrClose" class="btn">Close</button>
+  </div>
+</dialog>
 <div id="reactions" popover aria-label="Say something"></div>
 <p id="live" class="sr" aria-live="polite"></p>
 <p id="netBanner" role="status" hidden></p>

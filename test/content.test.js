@@ -15,14 +15,25 @@ test('bot names: 16+, unique, max 12 characters', () => {
   }
 });
 
-test('tips: 10+, unique, one short sentence each', () => {
-  assert.ok(TIPS.length >= 10);
+test('tips: 10 to 18, unique, one short sentence each, under 110 characters', () => {
+  assert.ok(TIPS.length >= 10 && TIPS.length <= 18, `${TIPS.length}`);
   assert.equal(new Set(TIPS).size, TIPS.length);
   for (const t of TIPS) {
     assert.equal(typeof t, 'string');
-    assert.ok(t.length > 10 && t.length <= 160, t);
+    assert.ok(t.length > 10 && t.length < 110, `${t} (${t.length})`);
     assert.match(t, /[.!?]$/);
+    assert.doesNotMatch(t, /—/);
+    assert.doesNotMatch(t, /\p{Extended_Pictographic}/u);
   }
+});
+
+test('tips: cover pinch, reactions 1 to 8, the seat on refresh, the daily dive and sightings', () => {
+  const has = (re) => TIPS.some((t) => re.test(t));
+  assert.ok(has(/pinch/i));
+  assert.ok(has(/1 to 8/));
+  assert.ok(has(/refresh/i));
+  assert.ok(has(/daily dive/i));
+  assert.ok(has(/sighting/i));
 });
 
 test('callout names the right player for every type', () => {

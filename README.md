@@ -12,6 +12,11 @@ Refresh the page, lock your phone or lose signal, and you get your seat back: sa
 
 About one race in three, something rare swims under the board. The **Dive log** keeps the ones you have met. On a phone you can add the game to your home screen.
 
+<p>
+  <img src="docs/midnight.jpg" alt="A race at Midnight depth on a laptop" width="640">
+  <img src="docs/phone.jpg" alt="The same game on a phone" width="185">
+</p>
+
 ## Controls
 
 | | Open | Flag |
@@ -21,6 +26,8 @@ About one race in three, something rare swims under the board. The **Dive log** 
 | Keyboard | Arrows or WASD to move, Space | F |
 
 Keys 1 to 8 send a quick reaction, like "gg" or "cooked". On a phone, use the speech bubble button. Pinch to zoom the board and drag to move it.
+
+In the lobby, "Show QR" puts the room on screen for friends next to you to scan.
 
 ## Run it yourself
 

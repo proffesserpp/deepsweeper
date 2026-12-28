@@ -6,10 +6,10 @@ const SCENE_MS = 4000;
 const HOLD_MS = 180; // a press longer than this is a hold (pause), not a tap
 
 const SCENES = [
-  { art: 'count', title: 'The number counts the mines touching it.', line: 'A 2 means exactly 2 of the 8 tiles around it hide mines.' },
+  { art: 'count', title: 'The number counts the mines touching it.', line: 'A 2 means exactly 2 of the tiles touching it hide mines.' },
   { art: 'flag', title: 'Flag it (hold, or right-click), then open the rest.', line: 'Once a number has all its mines flagged, the other tiles next to it are safe.' },
   { art: 'hit', title: 'Hit a mine and you start over on a new board.', line: 'Your board blows apart. The race keeps going.' },
-  { art: 'race', title: 'First to clear wins the race.', line: 'First to 3 wins the match.' },
+  { art: 'race', title: 'The fastest clear wins the race.', line: 'First to 3 wins the match.' },
 ];
 const LAST = SCENES.length - 1;
 

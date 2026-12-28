@@ -187,6 +187,8 @@ export function createHost(me) {
   // A Report from another machine: all of it is checked before any of it is believed.
   function judge(r, rep, now) {
     if (rep.n !== race.n || !Number.isInteger(rep.k) || rep.k < r.k || rep.k > r.k + 5) return
+    // every boom costs RESTART ms; without this a junk k makes us build and keep a new board each tick
+    if (rep.k > 6 + (now - race.at) / RESTART) return
     if (typeof rep.open !== 'string' || rep.open.length > 100) return
     const board = boardFor(rep.k)
     const open = unpackOpen(rep.open, board)
@@ -232,7 +234,7 @@ export function createHost(me) {
   }
 
   function advance(now) {
-    if (screen !== 'race') return
+    if (screen !== 'race') return inbox.clear()
     if (race.phase === 'countdown') {
       // go starts when it is announced, so a late tick gives nobody a head start
       if (now - race.at >= COUNTDOWN) { race.phase = 'go'; race.at = now }
@@ -334,7 +336,9 @@ export function raceEvents(prev, view) {
   for (const id of after) if (!before.has(id)) add('joined', id)
   const said = new Map(prev.roster.map(m => [m.id, m.say?.[1] ?? 0]))
   for (const m of view.roster) if (m.say && said.has(m.id) && m.say[1] > said.get(m.id)) add('say', m.id, { i: m.say[0] })
-  for (const id of before) if (!after.has(id) && !a?.runners.some(r => r.id === id && r.gone)) add('left', id)
+  // a new id under the same name is somebody back in their seat, not one out and one in
+  const back = m => view.roster.some(x => !before.has(x.id) && x.name === m.name)
+  for (const m of prev.roster) if (!after.has(m.id) && !back(m) && !a?.runners.some(r => r.id === m.id && r.gone)) add('left', m.id)
   if (!b) return out
   const same = a?.n === b.n
   if (same) {
