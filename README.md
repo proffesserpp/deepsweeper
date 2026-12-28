@@ -1,1 +1,37 @@
-# deepsweeper
+# Deep Sweep
+
+Minesweeper, but it's a race. Up to 8 players get the same board, and the first to open every safe tile wins. First to 3 wins takes the match. Hit a mine and you start over on a new board.
+
+**Play:** https://proffesserpp.github.io/deepsweeper/
+
+Hit **Play with friends** and send the invite link or the 4-letter code. The host has to keep the game open. No friends around? Race the bots.
+
+## Controls
+
+| | Open | Flag |
+|---|---|---|
+| Mouse | Click | Right click |
+| Touch | Tap | Hold, or switch to Flag |
+| Keyboard | Arrows or WASD to move, Space | F |
+
+## Run it yourself
+
+No build step. Serve the folder and open http://localhost:3000:
+
+```bash
+python3 -m http.server 3000
+```
+
+Tests, with Node 22 or newer:
+
+```bash
+node --test "test/*.test.js"
+```
+
+The `test/*.e2e.mjs` browser tests also need Playwright, the `peer` package, and the server above running.
+
+## How online play works
+
+The host's browser runs the race and friends connect to it directly with [PeerJS](https://peerjs.com). The free PeerJS service only helps them find each other. Every browser knows where the mines are, so this is for playing with friends, not for prizes.
+
+Built with [three.js](https://threejs.org) and PeerJS, both MIT licensed (see `vendor/`).

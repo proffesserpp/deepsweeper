@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep Sweep sounds</title>
+<link rel="stylesheet" href="/tokens.css">
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; align-content: center; gap: var(--sp-4); padding: var(--sp-5);
+    background: var(--abyss); color: var(--text); font: 1rem/1.4 var(--font-body); }
+  h1 { margin: 0; font: var(--fs-title)/1.2 var(--font-display); }
+  p { margin: 0; color: var(--text-2); }
+  label { display: flex; align-items: center; gap: var(--sp-3); color: var(--text-2); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--sp-2); max-width: 760px; }
+  button { font: inherit; color: var(--on-action); background: var(--action); border: 0; border-radius: var(--r-1);
+    padding: var(--sp-3); cursor: pointer; }
+  button:hover { background: var(--action-hover); }
+  button:focus-visible { outline: 2px solid var(--clear); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<h1>Sounds</h1>
+<p>Each button plays one sound. The power slider is the open amount for every sound (open is the one that matters).</p>
+<label>Power <input id="power" type="range" min="0" max="1" step="0.05" value="1"></label>
+<div class="grid" id="grid"></div>
+<script type="module">
+  import { createAudio } from '../../js/audio.js';
+
+  const NAMES = ['open', 'flag', 'unflag', 'nope', 'boom', 'rise', 'tick', 'go', 'lead', 'close', 'clear', 'win', 'lose', 'click', 'join'];
+  const audio = createAudio();
+  const power = document.querySelector('#power');
+  const grid = document.querySelector('#grid');
+
+  for (const name of NAMES) {
+    const b = document.createElement('button');
+    b.textContent = name;
+    b.onclick = () => { audio.unlock(); audio.play(name, Number(power.value)); };
+    grid.append(b);
+  }
+  // Many opens at once: what a big reveal sounds like
+  const burst = document.createElement('button');
+  burst.textContent = 'open x30 in 1 s';
+  burst.onclick = () => {
+    audio.unlock();
+    for (let i = 0; i < 30; i++) setTimeout(() => audio.play('open', Number(power.value)), i * 33);
+  };
+  grid.append(burst);
+</script>
+</body>
+</html>

@@ -1,0 +1,339 @@
+// First-run "how to play": four short scenes that play on their own.
+// Each scene is a tiny board that acts out one rule. One clock per scene drives the progress bars;
+// hold sets is-paused on the root, which freezes the CSS animations with them.
+
+const SCENE_MS = 4000;
+const HOLD_MS = 180; // a press longer than this is a hold (pause), not a tap
+
+const SCENES = [
+  { art: 'count', title: 'The number counts the mines touching it.', line: 'A 2 means exactly 2 of the 8 tiles around it hide mines.' },
+  { art: 'flag', title: 'Flag it (hold, or right-click), then open the rest.', line: 'Once a number has all its mines flagged, the other tiles next to it are safe.' },
+  { art: 'hit', title: 'Hit a mine and you start over on a new board.', line: 'Your board blows apart. The race keeps going.' },
+  { art: 'race', title: 'First to clear wins the race.', line: 'First to 3 wins the match.' },
+];
+const LAST = SCENES.length - 1;
+
+const el = (tag, cls, ...kids) => {
+  const n = document.createElement(tag);
+  n.className = cls;
+  n.append(...kids);
+  return n;
+};
+
+// Neighbour indexes of cell i on a w x h board.
+function around(w, h, i) {
+  const x = i % w;
+  const y = Math.floor(i / w);
+  const out = [];
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if ((dx || dy) && nx >= 0 && ny >= 0 && nx < w && ny < h) out.push(ny * w + nx);
+    }
+  }
+  return out;
+}
+
+// Numbers are counted from the mines drawn, so every digit on screen is right.
+const numbers = (w, h, mines) =>
+  Array.from({ length: w * h }, (_, i) => around(w, h, i).filter((j) => mines.includes(j)).length);
+
+// The area a real board opens first: flood from the first zero, as the game does.
+function openPatch(w, h, mines) {
+  const n = numbers(w, h, mines);
+  const first = n.findIndex((v, i) => v === 0 && !mines.includes(i));
+  const seen = new Set([first]);
+  const todo = [first];
+  while (todo.length) {
+    const i = todo.pop();
+    if (n[i] !== 0) continue;
+    for (const j of around(w, h, i)) {
+      if (!seen.has(j) && !mines.includes(j)) {
+        seen.add(j);
+        todo.push(j);
+      }
+    }
+  }
+  return seen;
+}
+
+// One tile: a sunk ledge with a thick lid on top. Opening lifts the lid; the number and mine pop out.
+// With reduce motion the final state is built directly, so the static scene is the finished picture.
+function cell(reduce, o = {}) {
+  const t = el('div', 'story-tile');
+  const reveal = o.reveal && !reduce;
+  if (o.open || (o.reveal && reduce)) t.classList.add('is-open');
+  if (reveal) t.classList.add('story-reveal');
+  if (o.lit && !reduce) t.classList.add('story-lit');
+  if (o.popNum && !reduce) t.classList.add('story-pop-num');
+  t.style.setProperty('--d', `${o.d ?? 0}ms`);
+  t.append(el('span', 'story-lid'));
+  if (o.n) t.append(el('b', `story-num story-n${o.n}`, String(o.n)));
+  if (o.mine) t.append(el('i', 'story-mine'));
+  if (o.burst && !reduce) t.append(el('i', 'story-burst'));
+  if (o.flag) {
+    const f = el('i', reduce ? 'story-flag' : 'story-flag story-plant');
+    f.style.setProperty('--d', `${o.fd ?? 0}ms`);
+    t.append(f);
+  }
+  if (o.brk) {
+    if (reduce) {
+      t.classList.add('is-gone');
+    } else {
+      t.classList.add('story-break');
+      t.style.setProperty('--bd', `${o.bd ?? 0}ms`);
+      t.style.setProperty('--dx', String(o.brk.dx));
+      t.style.setProperty('--dy', String(o.brk.dy));
+      t.style.setProperty('--rot', `${o.brk.rot}deg`);
+    }
+  }
+  return t;
+}
+
+function board(cols, cells, cls = '', d = 0) {
+  const b = el('div', `story-board ${cls}`, ...cells);
+  b.style.setProperty('--cols', String(cols));
+  b.style.setProperty('--d', `${d}ms`);
+  return b;
+}
+
+function art(kind, reduce) {
+  const w = el('div', `story-art story-art-${kind}`);
+  w.setAttribute('aria-hidden', 'true');
+  if (kind === 'count') {
+    // 3 x 3: the 2 in the middle counts the two mines in its ring
+    const mines = [0, 5];
+    const n = numbers(3, 3, mines);
+    const ring = [0, 1, 2, 5, 8, 7, 6, 3];
+    const cells = Array.from({ length: 9 }, (_, i) => {
+      if (i === 4) return cell(reduce, { open: true, n: n[i], popNum: true, d: 1800 });
+      const k = ring.indexOf(i);
+      return cell(reduce, { lit: true, d: k * 180, reveal: mines.includes(i), mine: mines.includes(i) });
+    });
+    w.append(board(3, cells, 'story-count'));
+  } else if (kind === 'flag') {
+    // 4 x 3: the 1 at top has one closed neighbour, the mine. Flag it, and the 1 on the right is satisfied, so its last closed neighbour opens.
+    const mines = [2, 8];
+    const n = numbers(4, 3, mines);
+    const cells = Array.from({ length: 12 }, (_, i) => {
+      if (i === 2) return cell(reduce, { lit: true, d: 400, flag: true, fd: 1000 });
+      if (i === 3) return cell(reduce, { reveal: true, n: n[i], d: 2600 });
+      if (i === 8) return cell(reduce, {});
+      return cell(reduce, { open: true, n: n[i], lit: i === 1 || i === 7, d: i === 1 ? 300 : 1600 });
+    });
+    w.append(board(4, cells, 'story-flagging'));
+  } else if (kind === 'hit') {
+    // a board blows apart at the mine, and a different one rises
+    const mA = [7, 12, 16];
+    const nA = numbers(5, 4, mA);
+    const brk = (i) => ({ dx: (((i * 37) % 9) - 4) * 0.5, dy: -(((i * 17) % 5) + 1) * 0.4, rot: ((i * 53) % 41) - 20 });
+    const cellsA = Array.from({ length: 20 }, (_, i) => {
+      const hit = i === 7;
+      return cell(reduce, {
+        open: !mA.includes(i) && !hit,
+        n: nA[i],
+        reveal: hit,
+        mine: hit,
+        burst: hit,
+        d: 500,
+        brk: brk(i),
+        bd: 1100 + i * 12,
+      });
+    });
+    const mB = [3, 9, 13, 18];
+    const nB = numbers(5, 4, mB);
+    const patch = openPatch(5, 4, mB);
+    const cellsB = Array.from({ length: 20 }, (_, i) => cell(reduce, { open: patch.has(i), n: nB[i] }));
+    w.append(board(5, cellsA, 'story-hit-old'), board(5, cellsB, 'story-hit-new story-board-rise', 2200));
+  } else {
+    // three boards filling at their own speed; the fastest gets the label
+    const lanes = [['Chill', 300], ['Steady', 210], ['Cracked', 140]].map(([name, step], k) => {
+      const cells = Array.from({ length: 16 }, (_, i) => cell(reduce, { reveal: true, d: i * step }));
+      const slot = el('span', 'story-slot');
+      if (k === 2) {
+        const win = el('b', 'story-win', 'Cleared first');
+        win.style.setProperty('--d', `${15 * step + 240}ms`);
+        slot.append(win);
+      }
+      return el('div', 'story-lane', slot, board(4, cells, 'story-race'), el('span', 'story-tag', name));
+    });
+    w.append(el('div', 'story-row', ...lanes));
+  }
+  return w;
+}
+
+function backdrop() {
+  return el('div', 'story-back', el('i', 'story-deep story-deep-a'), el('i', 'story-deep story-deep-b'));
+}
+
+export function playStory(container, onDone) {
+  const reduce = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  const opener = document.activeElement;
+
+  const root = el('div', 'story-root');
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  root.setAttribute('aria-labelledby', 'story-title');
+
+  const fills = SCENES.map(() => el('i', ''));
+  const bars = el('div', 'story-bars', ...fills.map((f) => el('span', 'story-bar', f)));
+  const skip = el('button', 'story-skip', 'Skip');
+  skip.type = 'button';
+  const top = el('div', 'story-top', bars, skip);
+
+  const stage = el('div', 'story-stage');
+  const scenes = SCENES.map((s) => {
+    const sec = el('section', 'story-scene', art(s.art, reduce));
+    stage.append(sec);
+    return sec;
+  });
+
+  const title = el('h2', 'story-title');
+  title.id = 'story-title';
+  const line = el('p', 'story-line');
+  const next = el('button', 'story-next', 'Next');
+  next.type = 'button';
+  const action = el('button', 'story-action', 'Got it');
+  action.type = 'button';
+  const foot = el('div', 'story-foot', title, line, next, action);
+  foot.setAttribute('aria-live', 'polite');
+
+  root.append(backdrop(), top, stage, foot);
+  container.append(root);
+
+  let idx = 0;
+  let t = 0;
+  let paused = false;
+  let pressing = false;
+  let held = false;
+  let holdTimer = 0;
+  let raf = 0;
+  let last = 0;
+  let ended = false;
+
+  // Reduced motion: scenes are static and only change on a tap or Next.
+  function show(i) {
+    idx = i;
+    t = 0;
+    scenes.forEach((s, k) => s.classList.toggle('is-active', k === i));
+    fills.forEach((f, k) => {
+      f.style.transform = `scaleX(${k < i || (reduce && k === i) ? 1 : 0})`;
+    });
+    title.textContent = SCENES[i].title;
+    line.textContent = SCENES[i].line;
+    action.hidden = i !== LAST;
+    next.hidden = !reduce || i === LAST;
+    // Replay the text rise: remove, force reflow, add back.
+    [title, line, action].forEach((c, k) => {
+      c.classList.remove('story-rise');
+      c.style.setProperty('--i', k);
+    });
+    void foot.offsetWidth;
+    [title, line, action].forEach((c) => c.classList.add('story-rise'));
+  }
+
+  function go(i) {
+    if (ended || i < 0 || i > LAST) return;
+    show(i);
+  }
+
+  function setPaused(v) {
+    paused = v;
+    root.classList.toggle('is-paused', v);
+  }
+
+  function frame(now) {
+    raf = requestAnimationFrame(frame);
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (paused) return;
+    t += dt;
+    const p = Math.min(1, (t * 1000) / SCENE_MS);
+    fills[idx].style.transform = `scaleX(${p})`;
+    // The last scene waits for its button rather than ending on its own.
+    if (p >= 1 && idx < LAST) go(idx + 1);
+  }
+
+  function down(e) {
+    if (ended || e.target.closest('button')) return;
+    pressing = true;
+    held = false;
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => {
+      held = true;
+      setPaused(true);
+    }, HOLD_MS);
+  }
+
+  function up(e) {
+    if (ended || !pressing) return;
+    pressing = false;
+    clearTimeout(holdTimer);
+    if (held) {
+      held = false;
+      setPaused(false);
+      return; // a long press is never also a tap
+    }
+    if (e.type === 'pointercancel') return;
+    const r = root.getBoundingClientRect();
+    go(e.clientX < r.left + r.width / 2 ? idx - 1 : idx + 1);
+  }
+
+  function focusables() {
+    return [...root.querySelectorAll('button')].filter((b) => !b.hidden);
+  }
+
+  function key(e) {
+    if (ended) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      finish();
+    } else if (e.key === 'ArrowRight') {
+      go(idx + 1);
+    } else if (e.key === 'ArrowLeft') {
+      go(idx - 1);
+    } else if (e.key === 'Tab') {
+      const f = focusables();
+      const i = f.indexOf(document.activeElement);
+      const n = e.shiftKey ? (i <= 0 ? f.length - 1 : i - 1) : i === -1 || i === f.length - 1 ? 0 : i + 1;
+      e.preventDefault();
+      f[n].focus();
+    }
+  }
+
+  function teardown() {
+    ended = true;
+    cancelAnimationFrame(raf);
+    clearTimeout(holdTimer);
+    document.removeEventListener('keydown', key, true);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    root.remove();
+    if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
+  }
+
+  // Every way out (Skip, the final button, Escape, close()) comes through here, so onDone runs once.
+  function finish() {
+    if (ended) return;
+    teardown();
+    if (typeof onDone === 'function') onDone();
+  }
+
+  root.addEventListener('pointerdown', down);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+  document.addEventListener('keydown', key, true);
+  skip.addEventListener('click', finish);
+  action.addEventListener('click', finish);
+  next.addEventListener('click', () => go(idx + 1));
+
+  show(0);
+  if (!reduce) {
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
+  }
+  skip.focus();
+
+  return { close: finish };
+}

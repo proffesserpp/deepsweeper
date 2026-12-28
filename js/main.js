@@ -1,0 +1,781 @@
+import { SIZES, makeBoard, createField, act, progress, packOpen, unpackOpen, deduce } from './board.js';
+import { SKILLS } from './bots.js';
+import { WINS, RESTART, MAX_PLAYERS, createHost, raceEvents } from './race.js';
+import { hostRoom, joinRoom } from './net.js';
+import { BOT_NAMES, TIPS, callout } from './content.js';
+import { FLAGS, flagImage } from './flags.js';
+import { createAudio } from './audio.js';
+import { createInput } from './input.js';
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => document.querySelectorAll(s);
+const CODE_RE = /^[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const load = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch { /* sandboxed: forget it */ } };
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const randomSeed = () => (Math.random() * 2 ** 31) | 0;
+const clamp = (v, lo, hi) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo;
+const int = (v, lo, hi) => Math.floor(clamp(v, lo, hi));
+const validFlag = (f) => FLAGS.some((x) => x.id === f) ? f : FLAGS[0].id;
+const cleanName = (n) => String(n ?? '').trim().slice(0, 12) || 'Player';
+const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
+const ordinal = (n) => n + (['st', 'nd', 'rd'][n - 1] ?? 'th');
+const text = (sel, value) => { const e = $(sel); if (e.textContent !== String(value)) e.textContent = value; };
+// restart a CSS animation
+const replay = (e, cls) => { e.classList.remove(cls); void e.offsetWidth; e.classList.add(cls); };
+
+const audio = createAudio();
+const canvas = $('#board');
+let renderer = null, input = null, broken = null;
+let mode = 'menu';            // menu | solo | host | client
+let session = null, host = null, attempt = 0, retry = null;
+let view = null;              // the latest View, from our own host or the other machine
+let L = null;                 // my side of the current race: board, field, clock
+let lastRecv = 0, story = null;
+let pointer = { hover: -1, press: -1, cursor: -1 };
+
+/* ---------- screens, menu views, insets ---------- */
+
+// The board is centred in whatever the visible HUD boxes leave free; each says which edge it covers in --edge.
+function measure() {
+  const ins = { top: 0, right: 0, bottom: 0, left: 0 };
+  for (const e of $$('[data-inset]')) {
+    if (!e.getClientRects().length) continue;
+    const edge = getComputedStyle(e).getPropertyValue('--edge').trim();
+    // offset* ignores the entrance animations' transforms
+    const fixed = e.classList.contains('screen');
+    const r = fixed ? { left: e.offsetLeft, top: e.offsetTop, right: e.offsetLeft + e.offsetWidth, bottom: e.offsetTop + e.offsetHeight } : e.getBoundingClientRect();
+    const covered = { top: r.bottom, left: r.right, right: innerWidth - r.left, bottom: innerHeight - r.top }[edge];
+    if (covered !== undefined) ins[edge] = Math.max(ins[edge], covered);
+  }
+  // phone menu and lobby: let the demo board run under the sheet so it stays big
+  const name = document.body.dataset.screen;
+  if (ins.bottom > innerHeight / 2 && (name === 'menu' || name === 'lobby')) { ins.top -= 150; ins.bottom -= 150; }
+  $('#stage').style.inset = `${ins.top}px ${ins.right}px ${ins.bottom}px ${ins.left}px`;
+  renderer?.resize(ins);
+  if (L) paintRivals(true);
+}
+const sizes = new ResizeObserver(measure);
+for (const e of [document.documentElement, ...$$('[data-inset]')]) sizes.observe(e);
+
+function setScreen(name) {
+  if (document.body.dataset.screen === name) return;
+  document.body.dataset.screen = name;
+  const id = name === 'race' ? 'hud' : name;
+  for (const s of $$('.screen')) s.hidden = s.id !== id;
+  document.activeElement?.blur();
+  canvas.tabIndex = name === 'race' ? 0 : -1;
+  input?.setEnabled(name === 'race');
+  if (name !== 'race') { L = null; document.body.classList.remove('watching'); }
+  if (name === 'menu' || name === 'lobby') demo = null;
+  if (name === 'race') { story?.close(); canvas.focus({ preventScroll: true }); showKeys(); }
+  if (name === 'lobby') { $('#tip').textContent = pick(TIPS); $('#lobbyTitle').focus({ preventScroll: true }); offerStory(); }
+  if (name === 'podium') { story?.close(); $('#winTitle').focus({ preventScroll: true }); }
+  measure();
+}
+
+let menuView = '';
+function show(v) {
+  const changed = v !== menuView;
+  menuView = v;
+  for (const e of $$('[data-v]')) e.hidden = !e.dataset.v.split(' ').includes(v);
+  setScreen('menu');
+  if (!changed) return;
+  const target = { join: '#joinForm .primary', error: '#errTitle', busy: '[data-v="busy"] .back' }[v];
+  if (target) $(target).focus({ preventScroll: true });
+}
+
+function fail(title, message, again) {
+  retry = again ?? null;
+  $('#errTitle').textContent = title;
+  $('#errText').textContent = message;
+  $('#bRetry').hidden = !again;
+  show('error');
+}
+
+function toast(message) {
+  $('#toast').textContent = message;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { $('#toast').textContent = ''; }, 2600);
+}
+
+/* ---------- identity ---------- */
+
+const nameInput = $('#name');
+nameInput.value = (load('sweep-name') ?? pick(BOT_NAMES)).slice(0, 12);
+let myFlag = validFlag(load('sweep-flag') ?? pick(FLAGS).id);
+const myName = () => cleanName(nameInput.value);
+nameInput.addEventListener('input', () => save('sweep-name', nameInput.value));
+
+const badge = (flag, cls) => {
+  const img = el('img', cls);
+  img.src = flagImage(flag, 96);
+  img.alt = '';
+  return img;
+};
+
+function buildPicker() {
+  $('#flagList').replaceChildren(...FLAGS.map((f) => {
+    const label = el('label');
+    label.title = f.name;
+    const radio = el('input');
+    Object.assign(radio, { type: 'radio', name: 'flag', value: f.id, checked: f.id === myFlag });
+    radio.setAttribute('aria-label', f.name);
+    radio.addEventListener('change', () => {
+      myFlag = f.id;
+      save('sweep-flag', f.id);
+      $('#flagName').textContent = f.name;
+      audio.play('click');
+    });
+    label.append(radio, badge(f.id));
+    return label;
+  }));
+  $('#flagName').textContent = FLAGS.find((f) => f.id === myFlag).name;
+}
+
+/* ---------- renderer and input (three.js loads after the menu has painted) ---------- */
+
+const rendererReady = import('./render.js').then(({ createRenderer }) => {
+  try {
+    renderer = createRenderer(canvas);
+  } catch (e) {
+    console.error(e);
+    broken = ['No 3D here', 'This browser could not start WebGL. Turn on hardware acceleration, or try another browser.'];
+    return;
+  }
+  input = createInput(canvas, {
+    pick: (x, y) => renderer.pick(x, y),
+    move: (i, dx, dy) => renderer.move(i, dx, dy),
+    act: play,
+    view(v) {
+      const moved = v.cursor !== pointer.cursor;
+      pointer = { hover: v.hover ?? -1, press: v.press ?? -1, cursor: v.cursor ?? -1 };
+      if (moved) announce();
+    },
+  });
+  input.setEnabled(document.body.dataset.screen === 'race');
+  document.body.classList.add('ready');
+  if (L?.field) renderer.setBoard(L.board, L.field, { flag: myFlag, rise: true });
+  measure();
+}, (e) => {
+  console.error(e);
+  broken = ['The board did not load', 'Check your connection, then reload the page.'];
+}).finally(() => { $('#sceneNote').hidden = true; });
+
+// What the keyboard cursor is on, in screen rows and columns (the board may be turned).
+function announce(prefix = '') {
+  const i = pointer.cursor;
+  if (!L?.field || !renderer || i < 0) return;
+  // steps to the left and top edge; rectOf is no use here, a sunk cell is partly hidden
+  const steps = (dx, dy) => { let n = 1, c = i; for (let to; (to = renderer.move(c, dx, dy)) !== c; c = to) n++; return n; };
+  const col = steps(-1, 0), row = steps(0, -1);
+  const what = L.field.open[i] ? (L.board.nums[i] || 'empty') : L.field.flags[i] ? 'flag' : 'closed';
+  $('#live').textContent = `${prefix}Row ${row}, column ${col}: ${what}`;
+}
+
+/* ---------- my board ---------- */
+
+function setMode(m) {
+  input?.setMode(m);
+  $('#mOpen').setAttribute('aria-pressed', String(m === 'open'));
+  $('#mFlag').setAttribute('aria-pressed', String(m === 'flag'));
+}
+
+function newAttempt(k, board) {
+  L.k = k;
+  L.board = board ?? makeBoard(view.size, L.seed, k);
+  L.field = createField(L.board);
+  L.boomAt = 0;
+  L.next = null;
+  setMode('open');
+  renderer?.setBoard(L.board, L.field, { flag: myFlag, rise: true });
+  updateMine();
+}
+
+function newRace(v) {
+  const r = v.race;
+  const mine = r.runners.some((x) => x.id === myId());
+  L = { n: r.n, seed: r.seed, k: 1, board: null, field: null, goAt: 0, ms: 0, boomAt: 0, next: null, phase: '', count: 0, cards: new Map(), blank: { ...SIZES[v.size], mines: new Uint8Array(SIZES[v.size].w * SIZES[v.size].h) } };
+  document.body.classList.toggle('watching', !mine);
+  $('#result').hidden = true;
+  $('#callout').textContent = '';
+  if (mine) newAttempt(1);
+  else { big('You’re in the next one', 'note'); text('#mines', SIZES[v.size].mines); }
+  buildRivals(v);
+  measure();
+}
+
+function play(type, i) {
+  if (!L?.field || view?.race?.phase !== 'go' || L.boomAt || L.ms) return;
+  const events = act(L.board, L.field, type, i);
+  for (const ev of events) {
+    renderer?.onEvent(ev, L.field);
+    if (ev.type === 'open') audio.play('open', Math.min(1, ev.cells.length / 30));
+    else if (ev.type === 'flag') audio.play(ev.on ? 'flag' : 'unflag');
+    else if (ev.type === 'nope') audio.play('nope');
+    else if (ev.type === 'boom') {
+      audio.play('boom');
+      L.boomAt = performance.now() + RESTART;
+      big('Boom', 'boom', 0, `Attempt ${L.k + 1} coming up`);
+      $('#live').textContent = 'Boom. You hit a mine. A new board is on the way.';
+      // build the next board while the old one is still flying apart
+      const race = L, k = L.k + 1;
+      setTimeout(() => { if (L === race && L.boomAt) L.next = makeBoard(view.size, L.seed, k); }, 50);
+    } else if (ev.type === 'clear') {
+      L.ms = Math.max(1, Math.round(performance.now() - L.goAt));
+      audio.play('clear');
+      big('Cleared', 'clear', 0, clock(L.ms));
+      $('#live').textContent = `Cleared in ${clock(L.ms)}`;
+    }
+  }
+  updateMine();
+  if (i === pointer.cursor && !L.boomAt && !L.ms) announce();
+}
+
+function updateMine() {
+  if (!L?.field) return;
+  text('#mines', SIZES[view.size].mines - L.field.flags.reduce((a, b) => a + b, 0));
+  if (Number($('#tries').textContent) !== L.k) { $('#tries').textContent = L.k; if (L.k > 1) replay($('#tries'), 'bump'); }
+  $('#mine-progress i').style.transform = `scaleX(${L.ms ? 1 : progress(L.board, L.field.open)})`;
+}
+
+const report = () => ({
+  name: myName(), flag: myFlag,
+  n: L?.field ? L.n : 0, k: L?.k ?? 1, open: L?.field ? packOpen(L.field.open) : '', ms: L?.ms ?? 0,
+});
+
+function big(message, cls = '', ms = 0, sub = '') {
+  const b = $('#big');
+  b.textContent = message;
+  if (sub) b.append(el('small', '', sub));
+  b.className = cls;
+  if (message) replay(b, 'in');
+  clearTimeout(big.t);
+  if (ms) big.t = setTimeout(() => { b.textContent = ''; }, ms);
+}
+
+function say(line) {
+  const c = $('#callout');
+  c.textContent = line;
+  replay(c, 'in');
+  clearTimeout(say.t);
+  say.t = setTimeout(() => { c.textContent = ''; }, 2600);
+}
+
+function showKeys() {
+  if (load('sweep-keys') || !matchMedia('(pointer: fine)').matches) return;
+  save('sweep-keys', '1');
+  $('#keys').hidden = false;
+  setTimeout(() => { $('#keys').hidden = true; }, 8000);
+}
+
+/* ---------- rivals ---------- */
+
+const css = getComputedStyle(document.documentElement);
+const CELL_OPEN = css.getPropertyValue('--clear').trim(), CELL_SHUT = css.getPropertyValue('--stroke').trim();
+
+function buildRivals(v) {
+  L.cards = new Map(v.race.runners.filter((r) => r.id !== myId()).map((r) => {
+    const p = v.roster.find((x) => x.id === r.id) ?? { name: 'Player', flag: FLAGS[0].id, wins: 0 };
+    const li = el('li'), map = el('canvas'), who = el('span', 'nm'), pct = el('span', 'pct'), pips = el('span', 'pips');
+    who.append(badge(p.flag), el('b', '', p.name));
+    for (let i = 0; i < WINS; i++) pips.append(el('i'));
+    pips.setAttribute('aria-hidden', 'true');
+    map.setAttribute('aria-hidden', 'true');
+    li.append(map, who, pct, pips);
+    return [r.id, { li, map, pct, pips, open: null, k: 1 }];
+  }));
+  $('#rivals').replaceChildren(...[...L.cards.values()].map((c) => c.li));
+}
+
+// One 4px square per tile, lit when open: how much is lit is how close they are.
+function paint(card, packed, force) {
+  const turned = innerWidth > innerHeight;
+  if (!force && card.open === packed) return;
+  card.open = packed;
+  const open = packed && unpackOpen(packed, L.blank);
+  const { w, h } = L.blank, cw = (turned ? h : w) * 4, ch = (turned ? w : h) * 4;
+  if (card.map.width !== cw || card.map.height !== ch) { card.map.width = cw; card.map.height = ch; }
+  const g = card.map.getContext('2d');
+  g.clearRect(0, 0, cw, ch);
+  for (let i = 0; i < w * h; i++) {
+    const x = i % w, y = (i / w) | 0;
+    g.fillStyle = open && open[i] ? CELL_OPEN : CELL_SHUT;
+    g.fillRect((turned ? y : x) * 4, (turned ? x : y) * 4, 3, 3);
+  }
+}
+function paintRivals(force) { for (const c of L.cards.values()) paint(c, c.open, force); }
+
+function updateRivals(v) {
+  const runners = v.race.runners;
+  const score = (r) => r.ms ? 1e9 - r.ms : r.pct;
+  const order = runners.filter((r) => !r.gone).sort((a, b) => score(b) - score(a));
+  const me = runners.find((r) => r.id === myId());
+  if (me) {
+    // my own numbers are fresher than the referee's
+    const mine = L.ms ? 1e9 - L.ms : Math.floor(progress(L.board, L.field.open) * 100);
+    text('#place', ordinal(1 + order.filter((r) => r.id !== me.id && score(r) > mine).length));
+  } else text('#place', '-');
+  for (const r of runners) {
+    const c = L.cards.get(r.id);
+    if (!c) continue;
+    paint(c, r.open);
+    const label = r.gone ? 'Left' : r.ms ? 'Done' : `${r.pct}%`;
+    if (c.pct.textContent !== label) c.pct.textContent = label;
+    c.li.classList.toggle('lead', order[0]?.id === r.id && r.pct > 10);
+    c.li.classList.toggle('hot', !r.gone && !r.ms && r.pct >= 90 && v.race.phase === 'go');
+    c.li.classList.toggle('gone', r.gone);
+    c.li.style.order = order.indexOf(r) + 1 || MAX_PLAYERS + 1;
+    if (r.k > c.k) { replay(c.li, 'boom'); setTimeout(() => c.li.classList.remove('boom'), 700); }
+    c.k = r.k;
+    const wins = v.roster.find((x) => x.id === r.id)?.wins ?? 0;
+    [...c.pips.children].forEach((pip, i) => pip.classList.toggle('won', i < wins));
+  }
+}
+
+/* ---------- result and podium ---------- */
+
+const nameOf = (id) => view.roster.find((p) => p.id === id)?.name ?? 'Someone';
+
+function showResult(v) {
+  const r = v.race, w = r.runners.find((x) => x.id === r.winner);
+  if (!w) return;
+  const me = r.runners.find((x) => x.id === myId()), won = w.id === myId();
+  const second = r.runners.find((x) => x.place === 2);
+  let line = w.ms ? `${won ? 'You' : nameOf(w.id)} cleared it in ${clock(w.ms)}.` : '';
+  if (won && second) line += second.ms ? ` ${nameOf(second.id)} was ${secs(second.ms - w.ms)} behind.` : ` ${nameOf(second.id)} was only at ${second.pct}%.`;
+  else if (me && !won) line += me.ms ? ` You were ${secs(me.ms - w.ms)} behind.` : ` You were at ${me.pct}%.`;
+  $('#resFlag').src = flagImage(v.roster.find((p) => p.id === w.id)?.flag ?? FLAGS[0].id, 96);
+  $('#resTitle').textContent = won ? 'You take the race' : `${nameOf(w.id)} takes the race`;
+  $('#resText').textContent = line.trim();
+  $('#result').hidden = false;
+  $('#live').textContent = `${$('#resTitle').textContent}. ${line}`;
+  big('');
+}
+
+function showPodium(v) {
+  const ranked = v.roster.slice().sort((a, b) => b.wins - a.wins);
+  const champ = ranked[0];
+  const wins = (p) => p.wins === 1 ? 'win' : 'wins';
+  $('#winTitle').textContent = champ.id === myId() ? 'You take the match' : `${champ.name} takes the match`;
+  $('#steps').replaceChildren(...ranked.slice(0, 3).map((p, i) => {
+    const li = el('li', `p${i + 1}`), step = el('div', '', p.wins);
+    li.style.setProperty('--i', 2 - i);
+    step.append(el('small', '', wins(p)));
+    li.append(badge(p.flag), el('b', '', p.name), step);
+    return li;
+  }));
+  $('#rest').replaceChildren(...ranked.slice(3).map((p) => el('li', '', `${p.name}, ${p.wins} ${wins(p)}`)));
+  const boss = mode !== 'client';
+  $('#bRematch').hidden = $('#bToLobby').hidden = !boss;
+  $('#resWait').hidden = boss;
+}
+
+/* ---------- lobby ---------- */
+
+let rosterKey = '';
+function renderLobby(v) {
+  const boss = mode !== 'client', online = mode !== 'solo';
+  const key = JSON.stringify([mode, v.size, v.roster.map((p) => [p.id, p.name, p.flag, p.bot])]);
+  if (key === rosterKey) return;
+  rosterKey = key;
+  $('.invite').hidden = !online;
+  if (online && session) {
+    if ($('#bigCode').textContent !== session.code) {
+      $('#bigCode').replaceChildren(...[...session.code].map((ch, i) => {
+        const s = el('span', '', ch);
+        s.style.setProperty('--i', i);
+        return s;
+      }));
+    }
+    $('#bCopy').textContent = window.claude?.use ? 'Copy room code' : 'Copy invite link';
+  }
+  $('#count').textContent = `Racers, ${v.roster.length} of ${MAX_PLAYERS}`;
+  const focused = document.activeElement?.dataset?.bot;
+  $('#roster').replaceChildren(...v.roster.map((p, i) => {
+    const li = el('li'), who = el('span', 'who'), you = p.id === myId();
+    const role = p.bot !== null ? 'Bot' : online && i === 0 ? (you ? 'You, hosting' : 'Host') : you ? 'You' : 'Friend';
+    who.append(el('b', '', p.name), el('small', '', role));
+    li.append(badge(p.flag), who);
+    if (p.bot !== null && !boss) li.append(el('small', '', SKILLS[p.bot]));
+    if (p.bot !== null && boss) {
+      const skill = el('button', 'btn', SKILLS[p.bot]);
+      skill.dataset.bot = p.id;
+      skill.setAttribute('aria-label', `${p.name} plays ${SKILLS[p.bot]}. Change skill`);
+      skill.addEventListener('click', () => { host.cycleBot(p.id); sync(); });
+      const x = el('button', 'btn x', '×');
+      x.setAttribute('aria-label', `Remove bot ${p.name}`);
+      x.addEventListener('click', () => { host.removeBot(p.id); sync(); $('#bAddBot').focus(); });
+      li.append(skill, x);
+    }
+    return li;
+  }));
+  if (focused) $(`[data-bot="${focused}"]`)?.focus();
+  for (const r of $$('#sizes input')) { r.checked = r.value === v.size; r.disabled = !boss; }
+  $('#bAddBot').hidden = !boss || v.roster.length >= MAX_PLAYERS;
+  $('#bStart').hidden = !boss;
+  $('#bStart').disabled = v.roster.length < 2;
+  $('#bStart').textContent = v.roster.length < 2 ? 'Add a bot, or wait for friends' : 'Start the race';
+  $('#waiting').hidden = boss;
+}
+
+/* ---------- the one View handler, host and client alike ---------- */
+
+const myId = () => session?.myId ?? 'me';
+
+function onView(v) {
+  const prev = view;
+  view = v;
+  const events = raceEvents(prev, v);
+  if (v.screen === 'lobby') {
+    renderLobby(v);
+    setScreen('lobby');
+  } else if (v.screen === 'podium') {
+    if (document.body.dataset.screen !== 'podium') { showPodium(v); setScreen('podium'); }
+  } else if (v.race) {
+    setScreen('race');
+    const r = v.race;
+    if (L?.n !== r.n) newRace(v);
+    updateRivals(v);
+    if (r.phase === 'countdown') {
+      const n = Math.max(1, Math.ceil(r.t / 1000));
+      if (n !== L.count && L.field) { L.count = n; big(String(n)); audio.play('tick'); }
+    }
+    if (r.phase !== L.phase) {
+      if (r.phase === 'go' && L.field) { L.goAt = performance.now(); big('Go', '', 700); audio.play('go'); $('#live').textContent = 'Go'; }
+      if (r.phase === 'over') { L.boomAt = 0; showResult(v); }
+      L.phase = r.phase;
+    }
+    if (r.phase === 'over') {
+      const last = v.roster.some((p) => p.wins >= WINS);
+      text('#resNext', `${last ? 'Final standings' : 'Next race'} in ${Math.ceil(r.t / 1000)}`);
+    }
+  }
+  for (const ev of events) {
+    const mine = ev.id === myId();
+    if (ev.type === 'joined') { audio.play('join'); continue; }
+    if (ev.type === 'win') { audio.play(mine ? 'win' : 'lose'); continue; }
+    if (mine || v.screen !== 'race') continue;
+    if (ev.type === 'lead' || ev.type === 'close') audio.play(ev.type);
+    const line = callout(ev, nameOf);
+    if (line) say(line);
+  }
+}
+
+function sync() {
+  if (!host) return;
+  host.setMe({ name: myName(), flag: myFlag });
+  if (L?.field) host.report(report());
+  const v = host.tick(performance.now());
+  onView(v);
+}
+
+// Both kinds of client state change here, so a hidden tab (no rAF) still restarts boards and referees.
+function step() {
+  if (L?.boomAt && performance.now() >= L.boomAt) {
+    audio.play('rise');
+    newAttempt(L.k + 1, L.next);
+    big('');
+    $('#live').textContent = `Attempt ${L.k}`;
+  }
+  if (!L) return;
+  // runs from my own go until I clear; stops where it is when the race ends
+  if (view.race.phase === 'go' && L.goAt) L.shown = L.ms || performance.now() - L.goAt;
+  text('#time', clock(L.ms || L.shown || (L.field ? 0 : view.race.phase === 'go' ? view.race.t : 0)));
+}
+
+setInterval(() => {
+  step();
+  if (host) {
+    sync();
+    session?.publish(view);
+  } else if (session) {
+    session.publish(report());
+    const quiet = performance.now() - lastRecv > 2500;
+    $('#netBanner').hidden = !quiet;
+    if (quiet) text('#netBanner', 'Waiting for the host. Their game may be paused.');
+  }
+}, 100);
+
+/* ---------- the board behind the menu: something quietly clearing it ---------- */
+
+let demo = null, demoAt = 0;
+function demoStep(now) {
+  if (now < demoAt) return;
+  demoAt = now + 650;
+  const d = demo && deduce(demo.board, demo.field);
+  if (!demo || !demo.field.left || !d.safe.length) {
+    const board = makeBoard('medium', randomSeed(), 1);
+    demo = { board, field: createField(board), last: board.start[0] };
+    renderer.setBoard(board, demo.field, { flag: myFlag, rise: true });
+    demoAt = now + 1500;
+    return;
+  }
+  const { board, field } = demo;
+  const far = (i) => Math.abs(i % board.w - demo.last % board.w) + Math.abs((i / board.w | 0) - (demo.last / board.w | 0));
+  const flag = d.mines.filter((i) => !field.flags[i] && far(i) < 3)[0];
+  const i = flag ?? d.safe.reduce((a, b) => far(b) < far(a) ? b : a);
+  demo.last = i;
+  for (const ev of act(board, field, flag === undefined ? 'open' : 'flag', i)) renderer.onEvent(ev, field);
+}
+
+let frameLast = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = clamp((now - frameLast) / 1000, 0, 0.1);
+  frameLast = now;
+  step();
+  if (!renderer) return;
+  const screen = document.body.dataset.screen;
+  if (screen === 'menu' || screen === 'lobby') demoStep(now);
+  renderer.draw(L ? { dt, ...pointer } : { dt, hover: -1, press: -1, cursor: -1 });
+}
+
+/* ---------- connecting ---------- */
+
+const ERRORS = {
+  not_found: ['No room with that code', 'Check the four letters with your friend. Their game has to stay open.'],
+  timeout: ['That took too long', 'The room did not answer. Try again in a moment.'],
+  unavailable: ['Online play is not available', 'The connection service could not be reached. Check your network, or race the bots.'],
+  lost: ['Connection lost', 'The host left or the network dropped.'],
+  full: ['That room is full', 'Eight racers are already in. Try again when someone leaves.'],
+};
+
+function setHash(code) {
+  try { history.replaceState(null, '', code ? `#${code}` : location.pathname + location.search); } catch { /* sandboxed */ }
+}
+
+function leave(next = 'home') {
+  attempt++;
+  session?.close();
+  session = host = view = null;
+  mode = 'menu';
+  L = null;
+  rosterKey = '';
+  $('#netBanner').hidden = true;
+  setHash('');
+  show(next);
+}
+
+function lost(kind, code) {
+  leave();
+  fail(...ERRORS[kind] ?? ERRORS.unavailable, code ? () => join(code) : () => hostGame());
+}
+
+async function connect(open, busy) {
+  const mine = ++attempt;
+  $('#busyText').textContent = busy;
+  show('busy');
+  await rendererReady;
+  if (mine !== attempt) return null;
+  if (broken) { fail(...broken); return null; }
+  const s = await open();
+  if (mine !== attempt) { s.close(); return null; }
+  return s;
+}
+
+function makeHost(kind, bots) {
+  mode = kind;
+  host = createHost({ id: myId(), name: myName(), flag: myFlag });
+  const size = load('sweep-size');
+  if (Object.hasOwn(SIZES, size ?? '')) host.setSize(size);
+  for (let i = 0; i < bots; i++) host.addBot();
+  sync();
+}
+
+async function hostGame() {
+  try {
+    const s = await connect(hostRoom, 'Opening a room…');
+    if (!s) return;
+    session = s;
+    s.onClose(() => lost('lost'));
+    makeHost('host', 0);
+    s.onPeers((map) => { host?.peers(map); sync(); });
+    location.hash = s.code; // not replaceState: the Claude page only mirrors a real hash change into its share link
+  } catch (e) {
+    console.error(e);
+    lost(e?.code);
+  }
+}
+
+async function solo() {
+  const mine = ++attempt;
+  if (!renderer) { $('#busyText').textContent = 'Raising the board…'; show('busy'); }
+  await rendererReady;
+  if (mine !== attempt) return;
+  if (broken) return fail(...broken);
+  makeHost('solo', 3);
+}
+
+// Everything the other machine sends is checked before it reaches the screen.
+function cleanView(v) {
+  if (v?.v !== 1 || !['lobby', 'race', 'podium'].includes(v.screen) || !Object.hasOwn(SIZES, v.size) || !Array.isArray(v.roster) || !v.roster.length) return null;
+  const roster = v.roster.slice(0, MAX_PLAYERS).map((p) => ({ id: String(p?.id), name: cleanName(p?.name), flag: validFlag(p?.flag), bot: [0, 1, 2].includes(p?.bot) ? p.bot : null, wins: int(p?.wins, 0, WINS) }));
+  const r = v.race;
+  const race = r && Array.isArray(r.runners) && ['countdown', 'go', 'over'].includes(r.phase) ? {
+    n: int(r.n, 1, 1e9), seed: int(r.seed, 0, 2 ** 32 - 1), phase: r.phase, t: clamp(r.t, 0, 36e5), winner: r.winner === null ? null : String(r.winner),
+    runners: r.runners.slice(0, MAX_PLAYERS).map((x) => ({ id: String(x?.id), k: int(x?.k, 1, 999), open: typeof x?.open === 'string' ? x.open.slice(0, 100) : '', pct: int(x?.pct, 0, 100), ms: int(x?.ms, 0, 36e5), place: int(x?.place, 0, MAX_PLAYERS), gone: x?.gone === true })),
+  } : null;
+  if (v.screen === 'race' && !race) return null;
+  return { v: 1, screen: v.screen, size: v.size, roster, race };
+}
+
+function onHostState(raw) {
+  if (mode !== 'client') return;
+  const v = cleanView(raw);
+  if (!v) return;
+  lastRecv = performance.now();
+  if (!v.roster.some((p) => p.id === myId())) {
+    // The host may not have seen us yet, so "full" means eight humans.
+    if (v.roster.length >= MAX_PLAYERS && v.roster.every((p) => p.bot === null)) return lost('full', session.code);
+    if (v.screen !== 'race') return;
+  }
+  onView(v);
+}
+
+async function join(code) {
+  try {
+    const s = await connect(() => joinRoom(code), `Joining ${code}…`);
+    if (!s) return;
+    session = s;
+    mode = 'client';
+    lastRecv = performance.now();
+    s.onClose(() => lost('lost', code));
+    setHash(code);
+    s.publish(report());
+    s.onState(onHostState);
+  } catch (e) {
+    console.error(e);
+    lost(e?.code, code);
+  }
+}
+
+/* ---------- story, sound, buttons ---------- */
+
+async function showStory() {
+  if (story) return;
+  const box = $('#story');
+  try {
+    const { playStory } = await import('./story.js');
+    if (story || ['race', 'podium'].includes(document.body.dataset.screen)) return;
+    box.hidden = false;
+    story = playStory(box, () => { box.hidden = true; story = null; save('sweep-seen', '1'); });
+  } catch (e) {
+    console.error(e);
+    box.hidden = true;
+    toast('The how-to did not load. Numbers count the mines touching them.');
+  }
+}
+let offered = load('sweep-seen') === '1';
+function offerStory() { if (!offered) { offered = true; showStory(); } }
+
+let muted = load('sweep-muted') === '1';
+function applyMute() {
+  audio.setMuted(muted);
+  for (const b of $$('.sound')) {
+    b.setAttribute('aria-pressed', String(!muted));
+    const label = b.querySelector('.label');
+    if (label) label.textContent = muted ? 'Sound off' : 'Sound on';
+  }
+}
+applyMute();
+for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => audio.unlock(), { capture: true });
+document.addEventListener('click', (e) => { if (e.target.closest('.btn, #mode button')) audio.play('click'); });
+const on = (sel, fn) => { for (const b of $$(sel)) b.addEventListener('click', fn); };
+
+on('.sound', () => { muted = !muted; save('sweep-muted', muted ? '1' : '0'); applyMute(); });
+on('.howto', showStory);
+on('#bHost', hostGame);
+on('#bJoin', () => { $('#codeErr').textContent = ''; show('join'); $('#code').focus(); });
+on('#bSolo', solo);
+on('.back', () => leave());
+on('#bRetry', () => retry?.());
+on('#mOpen', () => setMode('open'));
+on('#mFlag', () => setMode('flag'));
+on('#bAddBot', () => { host?.addBot(); sync(); });
+for (const r of $$('#sizes input')) r.addEventListener('change', () => { host?.setSize(r.value); save('sweep-size', r.value); sync(); });
+const start = () => {
+  if (view?.roster.length >= 2) host.start(performance.now(), randomSeed());
+  else host?.toLobby(); // everybody else left the podium: nobody to race
+  sync();
+};
+on('#bStart', start);
+on('#bRematch', start);
+on('#bToLobby', () => { host?.toLobby(); sync(); });
+
+let armed = 0;
+on('.leave', () => {
+  // Leaving as host ends the room for everyone, so ask with a second tap.
+  if (mode === 'host' && view?.roster.some((p) => p.bot === null && p.id !== myId()) && performance.now() > armed) {
+    armed = performance.now() + 3000;
+    return toast('This ends the room for everyone. Tap again to leave.');
+  }
+  leave();
+});
+
+on('#bCopy', async () => {
+  if (!session) return;
+  const value = window.claude?.use ? session.code : `${location.origin}${location.pathname}${location.search}#${session.code}`;
+  const field = $('#copyText');
+  try {
+    await navigator.clipboard.writeText(value);
+    field.hidden = true;
+    toast('Copied. Send it to your friends.');
+  } catch {
+    field.value = value;
+    field.hidden = false;
+    field.focus();
+    field.select();
+    toast('Copy is blocked here. The text is selected for you.');
+  }
+});
+
+const codeInput = $('#code');
+codeInput.addEventListener('input', () => {
+  codeInput.value = codeInput.value.toUpperCase().replace(/[^BCDFGHJKLMNPQRSTVWXZ]/g, '').slice(0, 4);
+  codeInput.removeAttribute('aria-invalid');
+  $('#codeErr').textContent = '';
+});
+$('#joinForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!CODE_RE.test(codeInput.value)) {
+    codeInput.setAttribute('aria-invalid', 'true');
+    $('#codeErr').textContent = 'Codes are four letters, no vowels. Check with your host.';
+    codeInput.focus();
+    return;
+  }
+  join(codeInput.value);
+});
+
+// An invite link goes straight to the join form, with no story in front of it.
+function fromHash() {
+  const code = location.hash.slice(1).toUpperCase();
+  if (!CODE_RE.test(code)) return false;
+  if (session?.code === code) return true;
+  leave('join');
+  setHash(code); // leave() clears it; a refresh must keep the invite
+  codeInput.value = code;
+  return true;
+}
+addEventListener('hashchange', fromHash);
+addEventListener('pagehide', () => session?.close());
+addEventListener('pageshow', (e) => { if (e.persisted && session) leave(); });
+
+window.__sweep__ = {
+  get view() { return view; },
+  get board() { return L?.board; },
+  get field() { return L?.field; },
+  set field(f) { L.field = f; renderer?.setBoard(L.board, f, { flag: myFlag, rise: false }); updateMine(); },
+};
+
+buildPicker();
+show('home');
+fromHash();
+requestAnimationFrame(frame);

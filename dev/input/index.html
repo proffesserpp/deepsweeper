@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Input check</title>
+<style>
+  html, body { margin: 0; height: 2400px; background: #0b1016; color: #dfe8f2; font: 14px/1.4 system-ui, sans-serif; }
+  canvas { position: absolute; left: 40px; top: 40px; width: 320px; height: 320px; outline: none; }
+  canvas:focus-visible { box-shadow: 0 0 0 2px #7fd1ff; }
+</style>
+</head>
+<body>
+<canvas id="board" width="320" height="320" tabindex="0" aria-label="Board"></canvas>
+<script type="module">
+import { createInput } from '../../js/input.js';
+
+// 8 x 8 grid of 40 px tiles at (40, 40). Records what the input module asks for; no game rules here.
+const canvas = document.getElementById('board'), ctx = canvas.getContext('2d');
+const N = 8, T = 40;
+const acts = [], views = [];
+const state = { hover: -1, press: -1, cursor: -1 };
+const opened = new Set(), flagged = new Set();
+
+function draw() {
+  ctx.fillStyle = '#0b1016';
+  ctx.fillRect(0, 0, 320, 320);
+  for (let i = 0; i < N * N; i++) {
+    const x = (i % N) * T, y = Math.floor(i / N) * T;
+    ctx.fillStyle = i === state.press ? '#4a6a8a' : i === state.hover ? '#3a5068' : opened.has(i) ? '#1c2a3a' : '#2b3b4f';
+    ctx.fillRect(x + 2, y + 2, T - 4, T - 4);
+    if (flagged.has(i)) { ctx.fillStyle = '#f2c66d'; ctx.fillRect(x + 14, y + 12, 12, 12); }
+    if (i === state.cursor) { ctx.strokeStyle = '#7fd1ff'; ctx.lineWidth = 3; ctx.strokeRect(x + 4, y + 4, T - 8, T - 8); }
+  }
+}
+const pick = (x, y) => {
+  const r = canvas.getBoundingClientRect();
+  const c = Math.floor((x - r.left) / T), row = Math.floor((y - r.top) / T);
+  return c >= 0 && c < N && row >= 0 && row < N ? row * N + c : -1;
+};
+const move = (i, dx, dy) => {
+  if (i < 0) return -1;
+  const c = i % N + dx, r = Math.floor(i / N) + dy;
+  return c >= 0 && c < N && r >= 0 && r < N ? r * N + c : i;
+};
+const act = (type, i) => {
+  acts.push([type, i]);
+  if (type === 'open') opened.add(i);
+  else if (type === 'flag') flagged.has(i) ? flagged.delete(i) : flagged.add(i);
+  draw();
+};
+const view = v => { views.push(v); Object.assign(state, v); draw(); };
+
+const input = createInput(canvas, { pick, move, act, view });
+Object.assign(window, { __input: input, __acts: acts, __views: views });
+draw();
+</script>
+</body>
+</html>

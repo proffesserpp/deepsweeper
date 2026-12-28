@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Deep Sweep</title>
+<meta name="claude:search" content="Deep Sweep is a free online Minesweeper race for up to 8 players. Everyone gets the same 3D board; open every safe tile first to win the race, and first to 3 wins takes the match. Invite friends with a 4-letter room code or race bots on your own.">
+<meta name="description" content="Minesweeper, but it's a race. Play friends from a link, or bots.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c151b">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c151b'/%3E%3Cg fill='%23eaf3f4'%3E%3Ccircle cx='16' cy='16' r='7'/%3E%3Cpath d='M15 4h2v24h-2zM4 15h24v2H4zM7.5 9 9 7.500 24.500 23 23 24.500zM23 7.500 24.500 9 9 24.500 7.500 23z'/%3E%3C/g%3E%3Ccircle cx='13.500' cy='13.500' r='2' fill='%23ff6b4a'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;600;700&family=Unbounded:wght@500;700&display=swap">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="story.css">
+</head>
+<body data-screen="menu">
+<canvas id="board" tabindex="-1" role="application" aria-label="Your minefield. Arrows or WASD move, Space opens, F flags."></canvas>
+<p id="sceneNote" role="status">Raising the board…</p>
+
+<main id="menu" class="screen panel" data-inset>
+  <header class="mast rise">
+    <h1><span>Deep</span> <span>Sweep</span></h1>
+    <p>Minesweeper, but it's a race.</p>
+  </header>
+
+  <div class="stack who rise" style="--i:1" data-v="home join">
+    <label class="field">Your name
+      <input id="name" maxlength="12" autocomplete="nickname" autocapitalize="words" spellcheck="false" placeholder="Pick a name">
+    </label>
+    <fieldset class="flags">
+      <legend>Your flag: <span id="flagName"></span></legend>
+      <div id="flagList"></div>
+    </fieldset>
+  </div>
+
+  <div class="stack rise" style="--i:2" data-v="home">
+    <button id="bHost" class="btn primary">Play with friends</button>
+    <div class="pair">
+      <button id="bSolo" class="btn">Race the bots</button>
+      <button id="bJoin" class="btn">Join with a code</button>
+    </div>
+  </div>
+
+  <form id="joinForm" class="stack rise" style="--i:2" data-v="join" hidden novalidate>
+    <label class="field">Room code
+      <input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" aria-describedby="codeErr">
+    </label>
+    <p id="codeErr" class="field-error" role="alert"></p>
+    <button class="btn primary">Join the race</button>
+    <button type="button" class="btn ghost back">Back</button>
+  </form>
+
+  <div class="stack state" data-v="busy" hidden>
+    <p id="busyText" role="status">Opening a room…</p>
+    <div class="bar" aria-hidden="true"><i></i></div>
+    <button class="btn back">Cancel</button>
+  </div>
+
+  <div class="stack state" data-v="error" hidden>
+    <h2 id="errTitle" tabindex="-1">Something went wrong</h2>
+    <p id="errText" role="alert"></p>
+    <button id="bRetry" class="btn primary">Try again</button>
+    <button class="btn back">Back to menu</button>
+  </div>
+
+  <footer class="foot rise" style="--i:3">
+    <button class="btn ghost howto">How to play</button>
+    <button class="btn ghost sound" aria-pressed="true">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="on" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/><path class="off" d="m16 9 6 6m0-6-6 6"/></svg>
+      <span class="label">Sound on</span>
+    </button>
+  </footer>
+</main>
+
+<section id="lobby" class="screen panel" hidden aria-labelledby="lobbyTitle" data-inset>
+  <h2 id="lobbyTitle" tabindex="-1" class="rise">Lobby</h2>
+  <div class="stack invite rise" style="--i:1">
+    <p id="bigCode" class="code" aria-label="Room code"></p>
+    <div class="pair">
+      <button id="bCopy" class="btn">Copy invite link</button>
+      <claude-share></claude-share>
+    </div>
+    <input id="copyText" readonly aria-label="Invite text to copy" hidden>
+  </div>
+  <fieldset id="sizes" class="seg rise" style="--i:2">
+    <legend>Board</legend>
+    <label><input type="radio" name="size" value="small"><span>Small</span></label>
+    <label><input type="radio" name="size" value="medium" checked><span>Medium</span></label>
+    <label><input type="radio" name="size" value="large"><span>Large</span></label>
+  </fieldset>
+  <div class="stack rise" style="--i:3">
+    <h3 id="count">Racers</h3>
+    <ul id="roster"></ul>
+    <button id="bAddBot" class="btn">Add a bot</button>
+  </div>
+  <p id="tip" class="hint rise" style="--i:4"></p>
+  <div class="stack dock rise" style="--i:4">
+    <button id="bStart" class="btn primary">Start the race</button>
+    <p id="waiting" role="status" hidden>Waiting for the host to start…</p>
+    <div class="pair">
+      <button class="btn ghost leave">Leave</button>
+      <button class="btn ghost howto">How to play</button>
+    </div>
+  </div>
+</section>
+
+<section id="hud" class="screen" hidden aria-label="Race">
+  <div id="rail" data-inset>
+    <dl id="stats">
+      <div class="time"><dt>Time</dt><dd id="time">0:00</dd></div>
+      <div><dt>Mines</dt><dd id="mines">0</dd></div>
+      <div><dt>Attempt</dt><dd id="tries">1</dd></div>
+      <div><dt>Place</dt><dd id="place">-</dd></div>
+    </dl>
+    <div id="mine-progress" aria-hidden="true"><i></i></div>
+    <ul id="rivals" aria-label="Rivals"></ul>
+    <div class="tools">
+      <button class="btn icon sound" aria-pressed="true" aria-label="Sound">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="on" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/><path class="off" d="m16 9 6 6m0-6-6 6"/></svg>
+      </button>
+      <button class="btn icon leave" aria-label="Leave">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4H5v16h9M10 12h10m-4-4 4 4-4 4"/></svg>
+      </button>
+    </div>
+  </div>
+  <div id="mode" data-inset role="group" aria-label="What a tap does">
+    <button id="mOpen" aria-pressed="true">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM8 12h8"/></svg>Open
+    </button>
+    <button id="mFlag" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4h12l-3 4.500 3 4.500H6"/></svg>Flag
+    </button>
+  </div>
+  <div id="stage">
+    <p id="big" role="status"></p>
+    <p id="callout" role="status"></p>
+    <p id="keys" hidden><kbd>Click</kbd> open <kbd>Right click</kbd> flag <kbd>Arrows</kbd> move <kbd>Space</kbd> open <kbd>F</kbd> flag</p>
+    <div id="result" hidden>
+      <img id="resFlag" alt="">
+      <h2 id="resTitle"></h2>
+      <p id="resText"></p>
+      <p id="resNext" class="cap"></p>
+    </div>
+  </div>
+</section>
+
+<section id="podium" class="screen" hidden aria-labelledby="winTitle">
+  <h2 id="winTitle" tabindex="-1" class="rise">Match over</h2>
+  <ol id="steps"></ol>
+  <ol id="rest" start="4"></ol>
+  <div class="stack rise" style="--i:4">
+    <button id="bRematch" class="btn primary">Rematch</button>
+    <button id="bToLobby" class="btn">Back to lobby</button>
+    <p id="resWait" role="status" hidden>Waiting for the host…</p>
+    <button class="btn ghost leave">Leave</button>
+  </div>
+</section>
+
+<p id="live" class="sr" aria-live="polite"></p>
+<p id="netBanner" role="status" hidden></p>
+<p id="toast" role="status"></p>
+<div id="story" hidden></div>
+<noscript><p class="noscript">Deep Sweep needs JavaScript to run.</p></noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

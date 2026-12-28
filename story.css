@@ -1,0 +1,375 @@
+/* First-run story. Colours, fonts, durations and radii come from tokens.css only. */
+
+.story-root {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  grid-template: "top" auto "stage" minmax(0, 1fr) "foot" auto / minmax(0, 1fr);
+  gap: var(--sp-2);
+  overflow: hidden;
+  padding: var(--sp-2) var(--sp-4) var(--sp-4);
+  background: radial-gradient(120% 90% at 50% 0%, var(--surface) 0%, var(--deep) 48%, var(--abyss) 100%);
+  color: var(--text);
+  font-family: var(--font-body);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.story-root :focus-visible {
+  outline: 3px solid var(--n1);
+  outline-offset: 3px;
+}
+
+/* Deep water: two dim shapes drifting far below the board. */
+.story-back { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.story-deep { position: absolute; border-radius: 50%; background: var(--abyss); opacity: 0.6; }
+.story-deep-a { width: 90vmax; height: 44vmax; left: -22vmax; bottom: -18vmax; animation: story-drift calc(var(--dur-3) * 20) ease-in-out infinite alternate; }
+.story-deep-b { width: 70vmax; height: 34vmax; right: -26vmax; top: 6vh; background: var(--deep); animation: story-drift calc(var(--dur-3) * 24) ease-in-out infinite alternate-reverse; }
+
+.story-top {
+  grid-area: top;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.story-bars { display: flex; flex: 1; gap: var(--sp-1); }
+
+.story-bar {
+  flex: 1;
+  height: 4px;
+  border-radius: var(--r-1);
+  background: var(--stroke);
+  overflow: hidden;
+}
+
+.story-bar i {
+  display: block;
+  height: 100%;
+  background: var(--text);
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+
+.story-skip,
+.story-next {
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--r-1);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  box-shadow: var(--lift-1);
+  cursor: pointer;
+}
+
+.story-stage { grid-area: stage; position: relative; min-height: 0; }
+
+.story-scene { position: absolute; inset: 0; display: none; }
+.story-scene.is-active { display: block; }
+.story-scene.is-active .story-art { animation: story-enter var(--dur-3) var(--ease-out) both; }
+
+/* Everything inside is sized against this box, so tiles scale with the screen. */
+.story-art {
+  position: absolute;
+  inset: 0;
+  container-type: size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Board: a grid of thick tiles. --t is one tile. */
+.story-board {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--cols), var(--t));
+  gap: calc(var(--t) * 0.2);
+}
+
+/* The sunk ledge under a tile. */
+.story-tile {
+  position: relative;
+  width: var(--t);
+  height: var(--t);
+  border-radius: calc(var(--t) * 0.2);
+  background: var(--pressed);
+  box-shadow: inset 0 calc(var(--t) * 0.12) calc(var(--t) * 0.2) var(--abyss), 0 1px 0 var(--stroke);
+}
+
+/* The closed lid: lit top edge, thick side. */
+.story-lid {
+  position: absolute;
+  inset: 0 0 calc(var(--t) * 0.12) 0;
+  border-radius: calc(var(--t) * 0.2);
+  background: var(--raised);
+  box-shadow: var(--lift-1), 0 calc(var(--t) * 0.12) 0 var(--stroke);
+}
+
+.story-tile.is-open .story-lid { opacity: 0; }
+.story-tile.is-gone { opacity: 0; }
+
+.story-num {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-display);
+  font-size: calc(var(--t) * 0.52);
+  line-height: 1;
+  opacity: 0;
+}
+.story-tile.is-open .story-num { opacity: 1; }
+.story-n1 { color: var(--n1); }
+.story-n2 { color: var(--n2); }
+.story-n3 { color: var(--n3); }
+.story-n4 { color: var(--n4); }
+.story-n5 { color: var(--n5); }
+.story-n6 { color: var(--n6); }
+.story-n7 { color: var(--n7); }
+.story-n8 { color: var(--n8); }
+
+/* A mine, as on the 3D board: dark ball, coral horns. Coral is only for mines and explosions. */
+.story-mine {
+  position: absolute;
+  inset: 27%;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--mine) 0 22%, transparent 24%), var(--stroke);
+  box-shadow: inset 0 0 0 1px var(--stroke-strong);
+  opacity: 0;
+}
+.story-mine::before,
+.story-mine::after {
+  content: '';
+  position: absolute;
+  inset: -32%;
+  background:
+    linear-gradient(var(--mine), var(--mine)) 50% 0 / 20% 18% no-repeat,
+    linear-gradient(var(--mine), var(--mine)) 50% 100% / 20% 18% no-repeat,
+    linear-gradient(var(--mine), var(--mine)) 0 50% / 18% 20% no-repeat,
+    linear-gradient(var(--mine), var(--mine)) 100% 50% / 18% 20% no-repeat;
+}
+.story-mine::after { rotate: 45deg; }
+.story-tile.is-open .story-mine { opacity: 1; }
+
+.story-flag {
+  position: absolute;
+  left: 34%;
+  top: 14%;
+  bottom: 14%;
+  width: calc(var(--t) * 0.07);
+  border-radius: 2px;
+  background: var(--text-2);
+}
+.story-flag::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 100%;
+  width: calc(var(--t) * 0.5);
+  height: 55%;
+  background: var(--n5);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.story-burst {
+  position: absolute;
+  inset: -60%;
+  border-radius: 50%;
+  background: var(--mine);
+  opacity: 0;
+  pointer-events: none;
+  animation: story-burst var(--dur-3) var(--ease-out) both;
+  animation-delay: var(--d);
+}
+
+/* Scene 1: the ring lights up, the two mines lift out, the 2 pops in. */
+.story-lit {
+  outline: 3px solid transparent;
+  outline-offset: 2px;
+  animation: story-lit var(--dur-3) var(--ease-out) both;
+  animation-delay: var(--d);
+}
+.story-reveal .story-lid {
+  animation: story-lid-off var(--dur-2) var(--ease-out) both;
+  animation-delay: var(--d);
+}
+.story-reveal .story-num,
+.story-reveal .story-mine,
+.story-pop-num .story-num {
+  animation: story-pop var(--dur-3) var(--ease-spring) both;
+  animation-delay: var(--d);
+}
+
+/* Scene 2: the flag is planted, then the other closed tile opens. */
+.story-plant { animation: story-pop var(--dur-2) var(--ease-spring) both; animation-delay: var(--d); }
+
+/* Scene 3: the board breaks apart, a new one rises. */
+.story-break {
+  animation: story-break var(--dur-3) var(--ease-sink) both;
+  animation-delay: var(--bd, 0ms);
+}
+.story-board-rise {
+  animation: story-rise-board var(--dur-3) var(--ease-out) both;
+  animation-delay: var(--d);
+}
+.story-art-hit .story-board { position: absolute; left: 50%; top: 50%; translate: -50% -50%; }
+
+/* Scene 4: labels and the winner. */
+.story-row { display: flex; gap: var(--sp-4); align-items: flex-start; justify-content: center; }
+.story-lane { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); }
+.story-slot { display: block; min-height: 1.4em; }
+.story-tag { font-size: var(--fs-label); color: var(--text-2); }
+.story-win {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: var(--fs-label);
+  color: var(--clear);
+  animation: story-pop var(--dur-3) var(--ease-spring) both;
+  animation-delay: var(--d);
+}
+
+/* Scene sizes. --t is one tile, sized so the scene fits a phone in either orientation. */
+.story-art-count .story-board { --t: min(22cqw, 28cqh); }
+.story-art-flag .story-board { --t: min(18cqw, 26cqh); }
+.story-art-hit .story-board { --t: min(14cqw, 17cqh); }
+.story-art-race .story-race { --t: min(6cqw, 12cqh); }
+
+/* Landscape: words on the left, picture on the right, both full height. */
+@media (orientation: landscape) {
+  .story-root { grid-template: "top top" auto "foot stage" minmax(0, 1fr) / minmax(0, 2fr) minmax(0, 3fr); column-gap: var(--sp-4); }
+  .story-foot { align-self: center; }
+}
+
+/* Text panel. Lines rise in one after another. */
+.story-foot {
+  grid-area: foot;
+  position: relative;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-2);
+  background: color-mix(in srgb, var(--deep) 90%, transparent);
+  box-shadow: var(--lift-1);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+
+.story-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(20px, 4.5vh, 34px);
+  line-height: 1.1;
+}
+
+.story-line {
+  margin: 0;
+  color: var(--text-2);
+  font-size: clamp(14px, 2.4vh, 18px);
+}
+
+.story-rise {
+  animation: story-rise var(--dur-3) var(--ease-out) both;
+  animation-delay: calc(var(--dur-2) * var(--i, 0));
+}
+
+/* The one attention effect in the story: a light sweep across the final button. */
+.story-action {
+  position: relative;
+  min-height: 48px;
+  padding: 0 var(--sp-4);
+  border: 0;
+  border-radius: var(--r-2);
+  background: var(--action);
+  color: var(--on-action);
+  box-shadow: var(--lift-1);
+  font-family: var(--font-display);
+  font-size: 18px;
+  overflow: hidden;
+  cursor: pointer;
+}
+.story-action::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 35%, color-mix(in srgb, var(--action-hover) 80%, transparent) 50%, transparent 65%);
+  transform: translateX(-120%);
+  animation: story-sweep calc(var(--dur-3) * 8) var(--ease-out) infinite;
+}
+
+.story-root.is-paused *,
+.story-root.is-paused *::before,
+.story-root.is-paused *::after {
+  animation-play-state: paused !important;
+}
+
+@keyframes story-enter {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes story-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes story-pop {
+  from { opacity: 0; transform: scale(0.6); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes story-lid-off {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(calc(var(--t) * -0.25)); }
+}
+
+@keyframes story-lit {
+  0% { outline-color: transparent; }
+  30% { outline-color: var(--n1); }
+  100% { outline-color: transparent; }
+}
+
+@keyframes story-burst {
+  0% { opacity: 0; transform: scale(0.2); }
+  20% { opacity: 0.85; }
+  100% { opacity: 0; transform: scale(1.4); }
+}
+
+@keyframes story-break {
+  from { opacity: 1; transform: none; }
+  to {
+    opacity: 0;
+    transform: translate(calc(var(--dx) * var(--t)), calc(var(--dy) * var(--t) + var(--t) * 1.2)) rotate(var(--rot));
+  }
+}
+
+@keyframes story-rise-board {
+  from { opacity: 0; transform: translateY(calc(var(--t) * 1.6)); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes story-sweep {
+  0%, 60% { transform: translateX(-120%); }
+  100% { transform: translateX(120%); }
+}
+
+@keyframes story-drift {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(4vw, -2vh, 0); }
+}
+
+/* Reduced motion: no animation, so the base styles above are the still picture of each scene. */
+@media (prefers-reduced-motion: reduce) {
+  .story-root *,
+  .story-root *::before,
+  .story-root *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

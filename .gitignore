@@ -1,0 +1,4 @@
+.parallax/
+node_modules/
+*.zip
+.taste-skill/
