@@ -6,6 +6,19 @@ export const BOT_NAMES = [
   'Steel Bridge', 'Cafe Cat', 'Gorge Gal', 'Bridgetown', 'Rose City', 'Eastside',
 ];
 
+export const DEPTHS = [
+  { name: 'Shallows', metres: 20 },
+  { name: 'Twilight', metres: 200 },
+  { name: 'Midnight', metres: 1000 },
+  { name: 'Abyss', metres: 4000 },
+  { name: 'Trench', metres: 10000 },
+];
+
+export const REACTIONS = ['gg', 'bruh', 'cooked', 'clutch', 'no way', 'nice', 'oof', 'lol'];
+
+// Indexes into REACTIONS.
+export const BOT_SAYS = { boom: [1, 2, 6], clear: [3, 5, 0], over: [0, 5, 7] };
+
 export const TIPS = [
   'The number on a tile counts the mines in the eight tiles touching it.',
   'A 1 with only one closed tile next to it means that tile is a mine.',
@@ -39,6 +52,21 @@ const LINES = {
   left: [(n) => `${n} dipped out.`],
   joined: [(n) => `${n} joined the dive.`],
 };
+
+// e: { kind, tile, cells, tiles } from explain(). Only the kind is read: the numbers are not known here.
+const COACH = {
+  flag: 'A flag here was wrong, so a number looked finished when it was not.',
+  one: 'This number has as many mines left as closed tiles, so this tile is one of them.',
+  pair: 'These two numbers share closed tiles, and together they prove this one is a mine.',
+  chain: 'It takes a few steps of numbers to prove this mine. The last step is shown.',
+  guess: 'Nothing proved that mine yet. The green tile was a sure one, and the ringed numbers show why.',
+};
+
+export function coachLine(e) {
+  // no numbers to ring: it took the count of mines left on the whole board
+  if (e?.cells?.length === 0 && e.kind !== 'flag') return e.kind === 'guess' ? 'Nothing proved that mine yet. Counting the mines left made the green tile a sure one.' : 'Count the mines left on the whole board. That is what proves this one.';
+  return Object.hasOwn(COACH, e?.kind) ? COACH[e.kind] : COACH.guess;
+}
 
 // ev: { type, id } from raceEvents. Variant is picked from the id, so the same event always reads the same.
 export function callout(ev, nameOf) {

@@ -78,7 +78,7 @@ export function createInput(canvas, { pick, move, act, view }) {
     canvas.setPointerCapture(e.pointerId);
     if (!t.dead) {
       last = tile;
-      t.timer = setTimeout(() => { t.fired = true; act(other(t.mode), t.tile); }, HOLD);
+      t.timer = setTimeout(() => { t.fired = true; navigator.vibrate?.(12); act(other(t.mode), t.tile); }, HOLD);
     }
     pressFrom();
   }

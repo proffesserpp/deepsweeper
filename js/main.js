@@ -1,11 +1,14 @@
 import { SIZES, makeBoard, createField, act, progress, packOpen, unpackOpen, deduce } from './board.js';
 import { SKILLS } from './bots.js';
-import { WINS, RESTART, MAX_PLAYERS, createHost, raceEvents } from './race.js';
+import { WINS, RESTART, MAX_PLAYERS, COUNTDOWN, createHost, raceEvents } from './race.js';
 import { hostRoom, joinRoom } from './net.js';
-import { BOT_NAMES, TIPS, callout } from './content.js';
+import { BOT_NAMES, TIPS, DEPTHS, REACTIONS, callout, coachLine } from './content.js';
+import { explain } from './coach.js';
+import { createRecap, coachCard } from './recap.js';
 import { FLAGS, flagImage } from './flags.js';
 import { createAudio } from './audio.js';
 import { createInput } from './input.js';
+import { createLog } from './log.js';
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => document.querySelectorAll(s);
@@ -32,14 +35,35 @@ const text = (sel, value) => { const e = $(sel); if (e.textContent !== String(va
 const replay = (e, cls) => { e.classList.remove(cls); void e.offsetWidth; e.classList.add(cls); };
 
 const audio = createAudio();
+let store;
+try { store = localStorage; } catch { store = { getItem: () => null, setItem() {} }; }
+const log = createLog(store);
+const recap = createRecap();
 const canvas = $('#board');
 let renderer = null, input = null, broken = null;
-let mode = 'menu';            // menu | solo | host | client
+let mode = 'menu';            // menu | solo | host | client | daily
 let session = null, host = null, attempt = 0, retry = null;
 let view = null;              // the latest View, from our own host or the other machine
 let L = null;                 // my side of the current race: board, field, clock
 let lastRecv = 0, story = null;
 let pointer = { hover: -1, press: -1, cursor: -1 };
+
+/* ---------- depth, sound bed, flow ---------- */
+
+let depth = 1, heat = 0, flow = 0, openAt = 0;
+const bed = () => audio.scene({ depth, heat });
+function setDepth(level, dive = false) {
+  if (level === depth && !dive) return;
+  depth = level;
+  renderer?.setDepth(level, { dive });
+  bed();
+}
+function setHeat(h) {
+  if (Math.abs(h - heat) < 0.05 && (h || !heat)) return;
+  heat = h;
+  bed();
+}
+const depthName = () => `${DEPTHS[depth - 1].name}, ${DEPTHS[depth - 1].metres.toLocaleString('en-US')} m`;
 
 /* ---------- screens, menu views, insets ---------- */
 
@@ -74,7 +98,9 @@ function setScreen(name) {
   canvas.tabIndex = name === 'race' ? 0 : -1;
   input?.setEnabled(name === 'race');
   if (name !== 'race') { L = null; document.body.classList.remove('watching'); }
-  if (name === 'menu' || name === 'lobby') demo = null;
+  if (name === 'race') mines.length = 0;
+  if (name === 'menu' || name === 'lobby') { demo = null; setHeat(0); setDepth(1); }
+  if (name === 'podium') setHeat(0);
   if (name === 'race') { story?.close(); canvas.focus({ preventScroll: true }); showKeys(); }
   if (name === 'lobby') { $('#tip').textContent = pick(TIPS); $('#lobbyTitle').focus({ preventScroll: true }); offerStory(); }
   if (name === 'podium') { story?.close(); $('#winTitle').focus({ preventScroll: true }); }
@@ -85,10 +111,11 @@ let menuView = '';
 function show(v) {
   const changed = v !== menuView;
   menuView = v;
+  if (v === 'home') paintDaily();
   for (const e of $$('[data-v]')) e.hidden = !e.dataset.v.split(' ').includes(v);
   setScreen('menu');
   if (!changed) return;
-  const target = { join: '#joinForm .primary', error: '#errTitle', busy: '[data-v="busy"] .back' }[v];
+  const target = { daily: '#dailyTitle', join: '#joinForm .primary', error: '#errTitle', busy: '[data-v="busy"] .back' }[v];
   if (target) $(target).focus({ preventScroll: true });
 }
 
@@ -160,9 +187,11 @@ const rendererReady = import('./render.js').then(({ createRenderer }) => {
       if (moved) announce();
     },
   });
+  renderer.setDepth(depth, { dive: false });
   input.setEnabled(document.body.dataset.screen === 'race');
   document.body.classList.add('ready');
-  if (L?.field) renderer.setBoard(L.board, L.field, { flag: myFlag, rise: true });
+  if (L?.field) renderer.setBoard(L.board, L.field, { flag: rosterFlag(), rise: true });
+  if (L) L.watch = null;
   measure();
 }, (e) => {
   console.error(e);
@@ -188,6 +217,10 @@ function setMode(m) {
   $('#mFlag').setAttribute('aria-pressed', String(m === 'flag'));
 }
 
+// The roster may hand out another flag than the one I picked, when somebody had it first.
+const rosterFlag = () => view?.roster.find((p) => p.id === myId())?.flag ?? myFlag;
+let toldFlag = '';
+
 function newAttempt(k, board) {
   L.k = k;
   L.board = board ?? makeBoard(view.size, L.seed, k);
@@ -195,7 +228,7 @@ function newAttempt(k, board) {
   L.boomAt = 0;
   L.next = null;
   setMode('open');
-  renderer?.setBoard(L.board, L.field, { flag: myFlag, rise: true });
+  renderer?.setBoard(L.board, L.field, { flag: rosterFlag(), rise: true });
   updateMine();
 }
 
@@ -206,9 +239,17 @@ function newRace(v) {
   document.body.classList.toggle('watching', !mine);
   $('#result').hidden = true;
   $('#callout').textContent = '';
-  if (mine) newAttempt(1);
-  else { big('You’re in the next one', 'note'); text('#mines', SIZES[v.size].mines); }
+  if (mine) newAttempt(mode === 'daily' ? daily.tries + 1 : 1);
+  else text('#mines', SIZES[v.size].mines);
+  $('#watchNote').hidden = mine;
+  big('');
   buildRivals(v);
+  $('#mySay').dataset.who = myId();
+  flow = 0;
+  recap.reset();
+  setHeat(0);
+  setDepth(Math.min(r.dive || 1, DEPTHS.length), r.phase === 'countdown');
+  if (r.phase === 'countdown') audio.play('dive');
   measure();
 }
 
@@ -217,11 +258,19 @@ function play(type, i) {
   const events = act(L.board, L.field, type, i);
   for (const ev of events) {
     renderer?.onEvent(ev, L.field);
-    if (ev.type === 'open') audio.play('open', Math.min(1, ev.cells.length / 30));
+    if (ev.type === 'open') {
+      const now = performance.now();
+      if (now - openAt < 2000) flow = Math.min(1, flow + 0.12);
+      openAt = now;
+      audio.play('open', Math.min(1, ev.cells.length / 30), flow);
+    }
     else if (ev.type === 'flag') audio.play(ev.on ? 'flag' : 'unflag');
     else if (ev.type === 'nope') audio.play('nope');
     else if (ev.type === 'boom') {
       audio.play('boom');
+      noteBoom(ev.i);
+      flow = 0;
+      if (!muted) navigator.vibrate?.([30, 40, 60]);
       L.boomAt = performance.now() + RESTART;
       big('Boom', 'boom', 0, `Attempt ${L.k + 1} coming up`);
       $('#live').textContent = 'Boom. You hit a mine. A new board is on the way.';
@@ -231,8 +280,14 @@ function play(type, i) {
     } else if (ev.type === 'clear') {
       L.ms = Math.max(1, Math.round(performance.now() - L.goAt));
       audio.play('clear');
-      big('Cleared', 'clear', 0, clock(L.ms));
-      $('#live').textContent = `Cleared in ${clock(L.ms)}`;
+      let note = clock(L.ms);
+      if (mode === 'daily') finishDaily();
+      else {
+        const had = log.best(view.size);
+        if (log.cleared(view.size, L.ms) && had) { audio.play('best'); note += ', new best'; }
+      }
+      big('Cleared', 'clear', 0, note);
+      $('#live').textContent = `Cleared in ${note}`;
     }
   }
   updateMine();
@@ -242,12 +297,12 @@ function play(type, i) {
 function updateMine() {
   if (!L?.field) return;
   text('#mines', SIZES[view.size].mines - L.field.flags.reduce((a, b) => a + b, 0));
-  if (Number($('#tries').textContent) !== L.k) { $('#tries').textContent = L.k; if (L.k > 1) replay($('#tries'), 'bump'); }
+  if (Number($('#tries').textContent) !== L.k) { $('#tries').textContent = L.k; if (L.k > 1) replay($('#tries'), 'bump'); else $('#tries').classList.remove('bump'); }
   $('#mine-progress i').style.transform = `scaleX(${L.ms ? 1 : progress(L.board, L.field.open)})`;
 }
 
 const report = () => ({
-  name: myName(), flag: myFlag,
+  name: myName(), flag: myFlag, say: mySay,
   n: L?.field ? L.n : 0, k: L?.k ?? 1, open: L?.field ? packOpen(L.field.open) : '', ms: L?.ms ?? 0,
 });
 
@@ -276,6 +331,33 @@ function showKeys() {
   setTimeout(() => { $('#keys').hidden = true; }, 8000);
 }
 
+/* ---------- what gave the mine away ---------- */
+
+const mines = []; // every mine I hit this match, newest last
+let mineAt = 0;
+
+// Right at the boom, with copies: a new board replaces these within RESTART ms.
+function noteBoom(i) {
+  L.lesson = null;
+  const board = L.board, field = { ...L.field, open: L.field.open.slice(), flags: L.field.flags.slice() };
+  try {
+    const proof = explain(board, field, i);
+    L.lesson = { board, field, i, explain: proof, line: coachLine(proof), race: view.race.dive || view.race.n };
+    mines.push(L.lesson);
+  } catch (e) { console.error(e); }
+}
+
+function drawLesson(box, lesson) {
+  box.replaceChildren();
+  if (lesson) coachCard(box, lesson);
+}
+
+function showMine(n) {
+  mineAt = (n + mines.length) % mines.length;
+  text('#mineNo', `Mine ${mineAt + 1} of ${mines.length}, race ${mines[mineAt].race}`);
+  drawLesson($('#mineCard'), mines[mineAt]);
+}
+
 /* ---------- rivals ---------- */
 
 const css = getComputedStyle(document.documentElement);
@@ -290,6 +372,15 @@ function buildRivals(v) {
     pips.setAttribute('aria-hidden', 'true');
     map.setAttribute('aria-hidden', 'true');
     li.append(map, who, pct, pips);
+    li.dataset.who = r.id;
+    if (document.body.classList.contains('watching')) {
+      li.tabIndex = 0;
+      li.setAttribute('role', 'button');
+      li.setAttribute('aria-label', `Watch ${p.name}`);
+      const choose = () => { L.pick = r.id; watch(view); };
+      li.addEventListener('click', choose);
+      li.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
+    }
     return [r.id, { li, map, pct, pips, open: null, k: 1 }];
   }));
   $('#rivals').replaceChildren(...[...L.cards.values()].map((c) => c.li));
@@ -322,7 +413,7 @@ function updateRivals(v) {
     // my own numbers are fresher than the referee's
     const mine = L.ms ? 1e9 - L.ms : Math.floor(progress(L.board, L.field.open) * 100);
     text('#place', ordinal(1 + order.filter((r) => r.id !== me.id && score(r) > mine).length));
-  } else text('#place', '-');
+  } else { text('#place', '-'); watch(v); }
   for (const r of runners) {
     const c = L.cards.get(r.id);
     if (!c) continue;
@@ -338,6 +429,38 @@ function updateRivals(v) {
     const wins = v.roster.find((x) => x.id === r.id)?.wins ?? 0;
     [...c.pips.children].forEach((pip, i) => pip.classList.toggle('won', i < wins));
   }
+}
+
+// Not in this race: show one rival's real board, the leader's unless I tapped somebody.
+function watch(v) {
+  if (!renderer) return;
+  const running = v.race.runners.filter((r) => !r.gone);
+  const score = (r) => r.ms ? 1e9 - r.ms : r.pct;
+  const lead = running.reduce((a, b) => !a || score(b) > score(a) ? b : a, null);
+  const now = running.find((r) => r.id === L.watch?.id);
+  // stay put until somebody is clearly ahead, or the boards would flip back and forth
+  const r = running.find((x) => x.id === L.pick) ?? (now && score(lead) - score(now) <= 5 ? now : lead);
+  if (!r) return;
+  let w = L.watch;
+  if (!w || w.id !== r.id || w.k !== r.k) {
+    const board = makeBoard(v.size, L.seed, r.k), field = createField(board);
+    const open = unpackOpen(r.open, board);
+    if (open) field.open.set(open);
+    w = L.watch = { id: r.id, k: r.k, board, field, packed: r.open };
+    renderer.setBoard(board, field, { flag: v.roster.find((p) => p.id === r.id)?.flag ?? FLAGS[0].id, rise: true });
+    for (const [id, c] of L.cards) c.li.classList.toggle('watched', id === r.id);
+  } else if (r.open !== w.packed) {
+    const open = unpackOpen(r.open, w.board);
+    if (!open) return;
+    const cells = [];
+    open.forEach((o, i) => { if (o && !w.field.open[i]) cells.push({ i, d: 0 }); });
+    w.packed = r.open;
+    w.field.open.set(open);
+    w.field.left = Math.max(0, w.field.left - cells.length);
+    if (cells.length) renderer.onEvent({ type: 'open', from: cells[0].i, cells }, w.field);
+  }
+  text('#watchNote', `Watching ${nameOf(r.id)}. You're in the next one.`);
+  $('#watchNote').hidden = v.race.phase === 'over';
 }
 
 /* ---------- result and podium ---------- */
@@ -356,6 +479,9 @@ function showResult(v) {
   $('#resTitle').textContent = won ? 'You take the race' : `${nameOf(w.id)} takes the race`;
   $('#resText').textContent = line.trim();
   $('#result').hidden = false;
+  $('#resChart').replaceChildren();
+  recap.chart($('#resChart'), { roster: v.roster, me: myId() });
+  drawLesson($('#resCoach'), L.lesson);
   $('#live').textContent = `${$('#resTitle').textContent}. ${line}`;
   big('');
 }
@@ -368,14 +494,21 @@ function showPodium(v) {
   $('#steps').replaceChildren(...ranked.slice(0, 3).map((p, i) => {
     const li = el('li', `p${i + 1}`), step = el('div', '', p.wins);
     li.style.setProperty('--i', 2 - i);
+    li.dataset.who = p.id;
     step.append(el('small', '', wins(p)));
     li.append(badge(p.flag), el('b', '', p.name), step);
     return li;
   }));
-  $('#rest').replaceChildren(...ranked.slice(3).map((p) => el('li', '', `${p.name}, ${p.wins} ${wins(p)}`)));
+  $('#rest').replaceChildren(...ranked.slice(3).map((p) => {
+    const li = el('li', '', `${p.name}, ${p.wins} ${wins(p)}`);
+    li.dataset.who = p.id;
+    return li;
+  }));
   const boss = mode !== 'client';
   $('#bRematch').hidden = $('#bToLobby').hidden = !boss;
   $('#resWait').hidden = boss;
+  $('#pdMines').hidden = !mines.length;
+  if (!$('#pdMines').hidden) showMine(mines.length - 1);
 }
 
 /* ---------- lobby ---------- */
@@ -383,9 +516,11 @@ function showPodium(v) {
 let rosterKey = '';
 function renderLobby(v) {
   const boss = mode !== 'client', online = mode !== 'solo';
-  const key = JSON.stringify([mode, v.size, v.roster.map((p) => [p.id, p.name, p.flag, p.bot])]);
+  const best = log.best(v.size);
+  const key = JSON.stringify([mode, v.size, best, v.roster.map((p) => [p.id, p.name, p.flag, p.bot])]);
   if (key === rosterKey) return;
   rosterKey = key;
+  text('#best', best ? `Your best on ${v.size}: ${clock(best)}` : '');
   $('.invite').hidden = !online;
   if (online && session) {
     if ($('#bigCode').textContent !== session.code) {
@@ -401,6 +536,7 @@ function renderLobby(v) {
   const focused = document.activeElement?.dataset?.bot;
   $('#roster').replaceChildren(...v.roster.map((p, i) => {
     const li = el('li'), who = el('span', 'who'), you = p.id === myId();
+    li.dataset.who = p.id;
     const role = p.bot !== null ? 'Bot' : online && i === 0 ? (you ? 'You, hosting' : 'Host') : you ? 'You' : 'Friend';
     who.append(el('b', '', p.name), el('small', '', role));
     li.append(badge(p.flag), who);
@@ -426,6 +562,127 @@ function renderLobby(v) {
   $('#waiting').hidden = boss;
 }
 
+/* ---------- daily dive: one board a day, alone, against the clock ---------- */
+
+let daily = null; // { date, seed, tries, base (ms already spent), from (countdown start) }
+
+// The daily is a race of one, so it goes through the same View handler as every other race.
+function dailyView(now) {
+  const left = COUNTDOWN - (now - daily.from), go = left <= 0;
+  return {
+    v: 1, screen: 'race', size: 'medium',
+    roster: [{ id: myId(), name: myName(), flag: myFlag, bot: null, wins: 0 }],
+    race: { n: 1, dive: 1, seed: daily.seed, phase: go ? 'go' : 'countdown', t: go ? -left : left, winner: null,
+      runners: [{ id: myId(), k: L?.k ?? 1, open: '', pct: 0, ms: 0, place: 0, gone: false }] },
+  };
+}
+
+// Saved while playing, so leaving or reloading mid-board costs that try and the clock stands still.
+function saveDive(done = false) {
+  if (mode !== 'daily' || !L?.goAt) return;
+  log.saveDaily(daily.date, { tries: L.k, ms: Math.round(L.ms || performance.now() - L.goAt), done });
+}
+
+async function startDaily() {
+  const date = new Date();
+  if (log.daily(date).done) { showDaily(date); return; }
+  const mine = ++attempt;
+  if (!renderer) { $('#busyText').textContent = 'Raising the board…'; show('busy'); }
+  await rendererReady;
+  if (mine !== attempt) return;
+  if (broken) return fail(...broken);
+  const info = log.daily(date);
+  mode = 'daily';
+  daily = { date, seed: info.seed, tries: info.tries, base: info.ms, from: performance.now() };
+  document.body.classList.add('daily');
+  onView(dailyView(performance.now()));
+}
+
+function finishDaily() {
+  saveDive(true);
+  const race = L, date = daily.date;
+  // a moment to see the cleared board, then the result
+  setTimeout(() => {
+    if (L !== race) return;
+    const lesson = L.lesson;
+    leave('daily');
+    showDaily(date, lesson);
+  }, 1800);
+}
+
+let shared = '';
+function showDaily(date, lesson) {
+  const d = log.daily(date);
+  shared = log.shareText(date, window.claude?.use ? '' : location.origin + location.pathname).trim();
+  $('#dailyTitle').textContent = `Daily dive #${d.number}`;
+  $('#dailyTime').textContent = clock(d.ms);
+  $('#dailyText').textContent = `Cleared in ${d.tries} ${d.tries === 1 ? 'try' : 'tries'}. ${log.streak(date)} day streak.`;
+  drawLesson($('#dailyCoach'), lesson);
+  $('#shareField').hidden = true;
+  show('daily');
+}
+
+function paintDaily() {
+  const date = new Date(), d = log.daily(date);
+  $('#dailyState').textContent = d.done ? `${clock(d.ms)}, ${log.streak(date)} day streak` : d.tries ? `${clock(d.ms)} so far` : 'A new board today';
+}
+
+/* ---------- reactions ---------- */
+
+const says = new Map(); // id -> { i, until }
+let mySay = null, sayN = 0, saidAt = -1e9;
+const pop = $('#reactions');
+
+function hear(id, i) {
+  if (!REACTIONS[i]) return;
+  says.set(id, { i, until: performance.now() + 3000 });
+  paintSays();
+  audio.play('say');
+}
+
+// Cards are rebuilt now and then, so the phrase is painted onto whatever carries the speaker's id.
+function paintSays() {
+  for (const e of $$('[data-who]')) {
+    const s = says.get(e.dataset.who), line = s && s.until > performance.now() ? REACTIONS[s.i] : '';
+    let tag = e.querySelector('.say');
+    if (!line) tag?.remove();
+    else {
+      if (!tag) e.append(tag = el('span', 'say'));
+      if (tag.textContent !== line) tag.textContent = line;
+    }
+  }
+}
+
+function react(i) {
+  const now = performance.now();
+  if (!view || mode === 'daily' || now - saidAt < 1500) return;
+  saidAt = now;
+  mySay = [i, ++sayN];
+  pop.hidePopover?.();
+  hear(myId(), i);
+  if (host) sync();
+  else session?.publish(report());
+}
+
+pop.replaceChildren(...REACTIONS.map((line, i) => {
+  const b = el('button', 'btn', line);
+  b.type = 'button';
+  b.setAttribute('aria-keyshortcuts', String(i + 1));
+  b.addEventListener('click', () => react(i));
+  return b;
+}));
+for (const b of $$('.react')) b.addEventListener('click', () => {
+  // open beside the button that asked, above it when it sits low
+  const r = b.getBoundingClientRect(), w = Math.min(336, innerWidth - 16), h = 112;
+  pop.style.left = `${clamp(r.left, 8, innerWidth - w - 8)}px`;
+  pop.style.top = `${clamp(r.top > innerHeight / 2 ? r.top - h - 8 : r.bottom + 8, 8, innerHeight - h - 8)}px`;
+});
+addEventListener('keydown', (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || story || !/^[1-8]$/.test(e.key)) return;
+  if (e.target.matches?.('input:not([type=radio])') || document.body.dataset.screen === 'menu') return;
+  react(Number(e.key) - 1);
+});
+
 /* ---------- the one View handler, host and client alike ---------- */
 
 const myId = () => session?.myId ?? 'me';
@@ -434,6 +691,11 @@ function onView(v) {
   const prev = view;
   view = v;
   const events = raceEvents(prev, v);
+  const flag = rosterFlag();
+  if (flag !== myFlag && flag !== toldFlag && v.roster.some((p) => p.id === myId())) {
+    toldFlag = flag;
+    toast(`Your flag was taken. You're flying ${FLAGS.find((f) => f.id === flag).name} for now.`);
+  }
   if (v.screen === 'lobby') {
     renderLobby(v);
     setScreen('lobby');
@@ -443,13 +705,16 @@ function onView(v) {
     setScreen('race');
     const r = v.race;
     if (L?.n !== r.n) newRace(v);
+    recap.sample(v);
     updateRivals(v);
+    const front = Math.max(0, ...r.runners.filter((x) => !x.gone).map((x) => x.pct));
+    setHeat(r.phase === 'go' ? clamp((front - 60) / 40, 0, 1) : 0);
     if (r.phase === 'countdown') {
       const n = Math.max(1, Math.ceil(r.t / 1000));
-      if (n !== L.count && L.field) { L.count = n; big(String(n)); audio.play('tick'); }
+      if (n !== L.count && L.field) { L.count = n; big(String(n), '', 0, mode === 'daily' ? `Daily dive #${log.daily(daily.date).number}` : depthName()); audio.play('tick'); }
     }
     if (r.phase !== L.phase) {
-      if (r.phase === 'go' && L.field) { L.goAt = performance.now(); big('Go', '', 700); audio.play('go'); $('#live').textContent = 'Go'; }
+      if (r.phase === 'go' && L.field) { L.goAt = performance.now() - (mode === 'daily' ? daily.base : 0); big('Go', '', 700); audio.play('go'); $('#live').textContent = 'Go'; saveDive(); }
       if (r.phase === 'over') { L.boomAt = 0; showResult(v); }
       L.phase = r.phase;
     }
@@ -460,6 +725,7 @@ function onView(v) {
   }
   for (const ev of events) {
     const mine = ev.id === myId();
+    if (ev.type === 'say') { if (!mine) hear(ev.id, ev.i); continue; }
     if (ev.type === 'joined') { audio.play('join'); continue; }
     if (ev.type === 'win') { audio.play(mine ? 'win' : 'lose'); continue; }
     if (mine || v.screen !== 'race') continue;
@@ -467,12 +733,13 @@ function onView(v) {
     const line = callout(ev, nameOf);
     if (line) say(line);
   }
+  paintSays();
 }
 
 function sync() {
   if (!host) return;
   host.setMe({ name: myName(), flag: myFlag });
-  if (L?.field) host.report(report());
+  host.report(report());
   const v = host.tick(performance.now());
   onView(v);
 }
@@ -482,6 +749,7 @@ function step() {
   if (L?.boomAt && performance.now() >= L.boomAt) {
     audio.play('rise');
     newAttempt(L.k + 1, L.next);
+    saveDive();
     big('');
     $('#live').textContent = `Attempt ${L.k}`;
   }
@@ -491,9 +759,13 @@ function step() {
   text('#time', clock(L.ms || L.shown || (L.field ? 0 : view.race.phase === 'go' ? view.race.t : 0)));
 }
 
+let ticks = 0;
 setInterval(() => {
   step();
-  if (host) {
+  if (mode === 'daily' && L) {
+    onView(dailyView(performance.now()));
+    if (++ticks % 10 === 0) saveDive();
+  } else if (host) {
     sync();
     session?.publish(view);
   } else if (session) {
@@ -535,7 +807,8 @@ function frame(now) {
   if (!renderer) return;
   const screen = document.body.dataset.screen;
   if (screen === 'menu' || screen === 'lobby') demoStep(now);
-  renderer.draw(L ? { dt, ...pointer } : { dt, hover: -1, press: -1, cursor: -1 });
+  if (now - openAt > 2000) flow = Math.max(0, flow - dt * 0.5);
+  renderer.draw(L ? { dt, ...pointer, flow } : { dt, hover: -1, press: -1, cursor: -1, flow: 0 });
 }
 
 /* ---------- connecting ---------- */
@@ -554,8 +827,10 @@ function setHash(code) {
 
 function leave(next = 'home') {
   attempt++;
+  saveDive();
   session?.close();
-  session = host = view = null;
+  document.body.classList.remove('daily');
+  session = host = view = daily = null;
   mode = 'menu';
   L = null;
   rosterKey = '';
@@ -617,10 +892,11 @@ async function solo() {
 // Everything the other machine sends is checked before it reaches the screen.
 function cleanView(v) {
   if (v?.v !== 1 || !['lobby', 'race', 'podium'].includes(v.screen) || !Object.hasOwn(SIZES, v.size) || !Array.isArray(v.roster) || !v.roster.length) return null;
-  const roster = v.roster.slice(0, MAX_PLAYERS).map((p) => ({ id: String(p?.id), name: cleanName(p?.name), flag: validFlag(p?.flag), bot: [0, 1, 2].includes(p?.bot) ? p.bot : null, wins: int(p?.wins, 0, WINS) }));
+  const roster = v.roster.slice(0, MAX_PLAYERS).map((p) => ({ id: String(p?.id), name: cleanName(p?.name), flag: validFlag(p?.flag), bot: [0, 1, 2].includes(p?.bot) ? p.bot : null, wins: int(p?.wins, 0, WINS),
+    say: Array.isArray(p?.say) ? [int(p.say[0], 0, REACTIONS.length - 1), int(p.say[1], 0, 1e9)] : null }));
   const r = v.race;
   const race = r && Array.isArray(r.runners) && ['countdown', 'go', 'over'].includes(r.phase) ? {
-    n: int(r.n, 1, 1e9), seed: int(r.seed, 0, 2 ** 32 - 1), phase: r.phase, t: clamp(r.t, 0, 36e5), winner: r.winner === null ? null : String(r.winner),
+    n: int(r.n, 1, 1e9), dive: int(r.dive, 1, 1e9), seed: int(r.seed, 0, 2 ** 32 - 1), phase: r.phase, t: clamp(r.t, 0, 36e5), winner: r.winner === null ? null : String(r.winner),
     runners: r.runners.slice(0, MAX_PLAYERS).map((x) => ({ id: String(x?.id), k: int(x?.k, 1, 999), open: typeof x?.open === 'string' ? x.open.slice(0, 100) : '', pct: int(x?.pct, 0, 100), ms: int(x?.ms, 0, 36e5), place: int(x?.place, 0, MAX_PLAYERS), gone: x?.gone === true })),
   } : null;
   if (v.screen === 'race' && !race) return null;
@@ -686,15 +962,20 @@ function applyMute() {
   }
 }
 applyMute();
+for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => { audio.unlock(); bed(); }, { capture: true }); // every time: iPhones refuse some, and drop audio after a call
 for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => audio.unlock(), { capture: true });
 document.addEventListener('click', (e) => { if (e.target.closest('.btn, #mode button')) audio.play('click'); });
 const on = (sel, fn) => { for (const b of $$(sel)) b.addEventListener('click', fn); };
 
+on('#bPrevMine', () => showMine(mineAt - 1));
+on('#bNextMine', () => showMine(mineAt + 1));
 on('.sound', () => { muted = !muted; save('sweep-muted', muted ? '1' : '0'); applyMute(); });
 on('.howto', showStory);
 on('#bHost', hostGame);
 on('#bJoin', () => { $('#codeErr').textContent = ''; show('join'); $('#code').focus(); });
 on('#bSolo', solo);
+on('#bDaily', startDaily);
+on('#bBots', () => { leave(); solo(); });
 on('.back', () => leave());
 on('#bRetry', () => retry?.());
 on('#mOpen', () => setMode('open'));
@@ -722,12 +1003,15 @@ on('.leave', () => {
 
 on('#bCopy', async () => {
   if (!session) return;
-  const value = window.claude?.use ? session.code : `${location.origin}${location.pathname}${location.search}#${session.code}`;
-  const field = $('#copyText');
+  copy(window.claude?.use ? session.code : `${location.origin}${location.pathname}${location.search}#${session.code}`, $('#copyText'), 'Copied. Send it to your friends.');
+});
+on('#bShare', () => copy(shared, $('#shareField'), 'Copied.'));
+
+async function copy(value, field, done) {
   try {
     await navigator.clipboard.writeText(value);
     field.hidden = true;
-    toast('Copied. Send it to your friends.');
+    toast(done);
   } catch {
     field.value = value;
     field.hidden = false;
@@ -735,7 +1019,7 @@ on('#bCopy', async () => {
     field.select();
     toast('Copy is blocked here. The text is selected for you.');
   }
-});
+}
 
 const codeInput = $('#code');
 codeInput.addEventListener('input', () => {
@@ -765,14 +1049,15 @@ function fromHash() {
   return true;
 }
 addEventListener('hashchange', fromHash);
-addEventListener('pagehide', () => session?.close());
+addEventListener('pagehide', () => { saveDive(); session?.close(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveDive(); });
 addEventListener('pageshow', (e) => { if (e.persisted && session) leave(); });
 
 window.__sweep__ = {
   get view() { return view; },
   get board() { return L?.board; },
   get field() { return L?.field; },
-  set field(f) { L.field = f; renderer?.setBoard(L.board, f, { flag: myFlag, rise: false }); updateMine(); },
+  set field(f) { L.field = f; renderer?.setBoard(L.board, f, { flag: rosterFlag(), rise: false }); updateMine(); },
 };
 
 buildPicker();

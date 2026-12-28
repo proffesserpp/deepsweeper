@@ -1,13 +1,21 @@
 // Every sound is synthesised at play time with WebAudio. No files.
 // Underwater feel: sines and triangles with soft attacks, filtered noise only for the low rumble and the thump.
+// The bed (scene) is a fixed set of nodes built once at unlock and kept for the life of the page.
+// Only bubbles are made over time, a few per minute, and each one disconnects itself.
 
 const MAX_VOICES = 16;
 const VOLUME = 0.85;
+const PENTA = [0, 2, 4, 7, 9]; // pentatonic steps: flow climbs this scale, two octaves
+const DEPTH_HZ = [0, 130.8, 110, 92.5, 73.4, 58.3]; // index = depth; deeper = lower
+const HISS_HZ = [0, 1200, 900, 650, 450, 300]; // water hiss cutoff; deeper = duller
+const BED_LEVEL = [0, 0.04, 0.035, 0.03, 0.026, 0.022]; // peak with heat 1 stays under 0.08
 
 // T = tone(type, f0, f1, t, dur, gain, attack), H = hit(filterType, f0, f1, t, dur, gain, q): one-shot synth helpers.
 const SOUNDS = {
-  open(T, H, p, t) { // a small bubble; slightly different each time, fuller when many tiles open
-    const f = 430 * (1 + (Math.random() - 0.5) * 0.08);
+  open(T, H, p, t, flow) { // a small bubble; slightly different each time, fuller when many tiles open
+    const step = Math.min(9, Math.floor(flow * 10));
+    const semis = PENTA[step % 5] + 12 * Math.floor(step / 5);
+    const f = 430 * 2 ** (semis / 12) * (1 + (Math.random() - 0.5) * 0.03);
     T('sine', f * 0.7, f * 1.25, t, 0.07, 0.16 + 0.12 * p);
     T('triangle', f * 0.5, f * 0.5, t, 0.06, 0.08 * p);
     T('sine', f * 2, f * 2.5, t, 0.03, 0.02 + 0.05 * p);
@@ -32,6 +40,19 @@ const SOUNDS = {
   rise(T, H, p, t) { // soft upward swell
     T('sine', 220, 540, t, 0.8, 0.2, 0.3);
     T('triangle', 330, 810, t, 0.8, 0.07, 0.3);
+  },
+  dive(T, H, p, t) { // going down: a slow falling sweep and a rumble, the water closing over you
+    T('sine', 420, 80, t, 1.8, 0.2, 0.25);
+    T('triangle', 210, 40, t, 1.8, 0.1, 0.25);
+    H('lowpass', 900, 120, t, 1.8, 0.12, 0.7);
+  },
+  say(T, H, p, t) { // small pop, a reaction
+    T('sine', 620, 1240, t, 0.09, 0.18, 0.004);
+    T('triangle', 930, 1400, t + 0.01, 0.06, 0.05);
+  },
+  best(T, H, p, t) { // a new personal best: a short bright rise
+    [784, 988, 1175].forEach((f, i) => T('triangle', f, f, t + i * 0.07, i < 2 ? 0.12 : 0.35, 0.16));
+    T('sine', 1568, 1568, t + 0.21, 0.4, 0.06);
   },
   tick(T, H, p, t) { // countdown
     T('sine', 880, 880, t, 0.06, 0.28);
@@ -74,9 +95,51 @@ function arpeggio(T, t, step, last, g) {
   [523, 659, 784, 1046].forEach((f, i) => T('triangle', f, f, t + i * step, i < 3 ? step * 1.6 : last, g));
 }
 
+const num = (x, fallback) => (typeof x === 'number' && !Number.isNaN(x) ? x : fallback);
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+// The bed: a drone, a fifth, water hiss and a slow heat pulse on the whole mix. Built once, never rebuilt.
+// Goes straight to master, so setMuted silences it and the compressor stays on the effects only.
+function buildBed(ctx, master, noise) {
+  const out = ctx.createGain();
+  out.gain.value = 0;
+  out.connect(master);
+  const mix = ctx.createGain();
+  mix.connect(out);
+  const lfo = ctx.createOscillator(); // heat: a slow soft pulse
+  lfo.frequency.value = 0.25;
+  const lfoAmp = ctx.createGain();
+  lfoAmp.gain.value = 0;
+  lfo.connect(lfoAmp).connect(mix.gain);
+  const drone = ctx.createOscillator();
+  drone.frequency.value = DEPTH_HZ[1];
+  const droneAmp = ctx.createGain();
+  droneAmp.gain.value = 0.6;
+  drone.connect(droneAmp).connect(mix);
+  const fifth = ctx.createOscillator();
+  fifth.frequency.value = DEPTH_HZ[1] * 1.5;
+  const fifthAmp = ctx.createGain();
+  fifthAmp.gain.value = 0.25;
+  fifth.connect(fifthAmp).connect(mix);
+  const hiss = ctx.createBufferSource();
+  hiss.buffer = noise;
+  hiss.loop = true;
+  const hissLP = ctx.createBiquadFilter();
+  hissLP.type = 'lowpass';
+  hissLP.Q.value = 0.5;
+  hissLP.frequency.value = HISS_HZ[1];
+  const hissAmp = ctx.createGain();
+  hissAmp.gain.value = 0.12;
+  hiss.connect(hissLP).connect(hissAmp).connect(mix);
+  for (const s of [lfo, drone, fifth, hiss]) s.start();
+  return { out, lfoAmp, drone, fifth, hissLP };
+}
+
 export function createAudio() {
   let ctx = null, master = null, out = null, noise = null, muted = false;
   const voices = [];
+  // The bed's state. scene() only remembers values until unlock(), then applies them.
+  let bed = null, depth = 0, heat = 0, paused = false, bubbleTimer = 0;
 
   function release(v) {
     const i = voices.indexOf(v);
@@ -88,6 +151,45 @@ export function createAudio() {
   function steal(v) {
     for (const s of v.srcs) { try { s.stop(); } catch {} }
     release(v);
+  }
+
+  function applyScene() {
+    if (!bed) return;
+    const t = ctx.currentTime, k = depth || 1, on = depth > 0 && !paused;
+    if (depth) {
+      bed.drone.frequency.setTargetAtTime(DEPTH_HZ[k], t, 0.8);
+      bed.fifth.frequency.setTargetAtTime(DEPTH_HZ[k] * 1.5, t, 0.8);
+      bed.hissLP.frequency.setTargetAtTime(HISS_HZ[k], t, 0.8);
+    }
+    bed.out.gain.setTargetAtTime(on ? BED_LEVEL[k] : 0, t, 0.6); // about 2 s to fade in or out
+    bed.lfoAmp.gain.setTargetAtTime(0.45 * heat, t, 0.4);
+    startBubbles();
+  }
+
+  // Bubbles: a few a minute, fewer as you go deeper. The only nodes made over time.
+  function startBubbles() {
+    if (!bubbleTimer && bed && depth > 0 && !paused) bubbleTimer = setTimeout(bubbleTick, (6 + 3 * depth) * (0.6 + Math.random() * 0.8) * 1000);
+  }
+
+  function bubbleTick() {
+    bubbleTimer = 0;
+    if (!bed || depth === 0 || paused) return;
+    try { bubble(); } catch {}
+    startBubbles();
+  }
+
+  function bubble() {
+    const t = ctx.currentTime + 0.01, f = 380 + Math.random() * 420;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(f, t);
+    o.frequency.exponentialRampToValueAtTime(f * 1.8, t + 0.12);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.5, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    o.connect(g).connect(bed.out);
+    o.start(t);
+    o.stop(t + 0.2);
+    setTimeout(() => { o.disconnect(); g.disconnect(); }, 400);
   }
 
   function unlock() {
@@ -106,15 +208,23 @@ export function createAudio() {
         noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
         const d = noise.getChannelData(0);
         for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-      } catch { ctx = null; return; }
+        bed = buildBed(ctx, master, noise);
+      } catch { ctx = null; bed = null; return; }
+      paused = !!globalThis.document?.hidden;
+      globalThis.document?.addEventListener?.('visibilitychange', () => {
+        paused = !!globalThis.document.hidden;
+        applyScene();
+      });
+      applyScene();
     }
-    ctx.resume?.().catch(() => {}); // iOS Safari: must run inside a user gesture
+    ctx.resume?.()?.catch?.(() => {}); // iOS Safari: must run inside a user gesture
   }
 
-  function play(name, power = 1) {
+  function play(name, power = 1, flow = 0) {
     if (!ctx || muted || typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(SOUNDS, name)) return;
     try {
-      const p = typeof power === 'number' && !Number.isNaN(power) ? Math.min(1, Math.max(0, power)) : 1;
+      const p = clamp(num(power, 1), 0, 1);
+      const fl = clamp(num(flow, 0), 0, 1);
       while (voices.length >= MAX_VOICES) steal(voices[0]);
       const bus = ctx.createGain();
       bus.connect(out);
@@ -155,13 +265,22 @@ export function createAudio() {
         if (f1 !== f0) flt.frequency.exponentialRampToValueAtTime(f1, t + dur);
         voice(s, t, dur, [flt, env(ctx.createGain(), t, dur, g)]);
       };
-      SOUNDS[name](T, H, p, ctx.currentTime + 0.01);
+      SOUNDS[name](T, H, p, ctx.currentTime + 0.01, fl);
     } catch {}
   }
 
   return {
     unlock,
     play,
+    // Cheap to call often: only the values that really changed reach the audio graph.
+    scene(s) {
+      const d = Math.round(clamp(num(s?.depth, depth), 0, 5));
+      const h = Math.round(clamp(num(s?.heat, heat), 0, 1) * 100) / 100;
+      if (d === depth && h === heat) return;
+      depth = d;
+      heat = h;
+      applyScene();
+    },
     setMuted(m) {
       muted = !!m;
       if (master) master.gain.setTargetAtTime(muted ? 0 : VOLUME, ctx.currentTime, 0.02);

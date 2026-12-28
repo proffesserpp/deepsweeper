@@ -22,19 +22,25 @@
 <h1>Sounds</h1>
 <p>Each button plays one sound. The power slider is the open amount for every sound (open is the one that matters).</p>
 <label>Power <input id="power" type="range" min="0" max="1" step="0.05" value="1"></label>
+<label>Flow <input id="flow" type="range" min="0" max="1" step="0.1" value="0"></label>
+<label>Bed depth <input id="depth" type="range" min="0" max="5" step="1" value="0"></label>
+<label>Bed heat <input id="heat" type="range" min="0" max="1" step="0.05" value="0"></label>
 <div class="grid" id="grid"></div>
 <script type="module">
   import { createAudio } from '../../js/audio.js';
 
-  const NAMES = ['open', 'flag', 'unflag', 'nope', 'boom', 'rise', 'tick', 'go', 'lead', 'close', 'clear', 'win', 'lose', 'click', 'join'];
+  const NAMES = ['open', 'flag', 'unflag', 'nope', 'boom', 'rise', 'tick', 'go', 'lead', 'close', 'clear', 'win', 'lose', 'click', 'join', 'dive', 'say', 'best'];
   const audio = createAudio();
   const power = document.querySelector('#power');
+  const flow = document.querySelector('#flow');
+  const scene = () => audio.scene({ depth: Number(document.querySelector('#depth').value), heat: Number(document.querySelector('#heat').value) });
+  document.querySelector('#depth').oninput = document.querySelector('#heat').oninput = () => { audio.unlock(); scene(); };
   const grid = document.querySelector('#grid');
 
   for (const name of NAMES) {
     const b = document.createElement('button');
     b.textContent = name;
-    b.onclick = () => { audio.unlock(); audio.play(name, Number(power.value)); };
+    b.onclick = () => { audio.unlock(); audio.play(name, Number(power.value), Number(flow.value)); };
     grid.append(b);
   }
   // Many opens at once: what a big reveal sounds like
@@ -42,7 +48,7 @@
   burst.textContent = 'open x30 in 1 s';
   burst.onclick = () => {
     audio.unlock();
-    for (let i = 0; i < 30; i++) setTimeout(() => audio.play('open', Number(power.value)), i * 33);
+    for (let i = 0; i < 30; i++) setTimeout(() => audio.play('open', Number(power.value), Number(flow.value)), i * 33);
   };
   grid.append(burst);
 </script>

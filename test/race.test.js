@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createHost, raceEvents, COUNTDOWN, GRACE, OVER, WINS, MAX_PLAYERS } from '../js/race.js'
 import { makeBoard, createField, packOpen } from '../js/board.js'
 import { FLAGS } from '../js/flags.js'
+import { BOT_SAYS, REACTIONS } from '../js/content.js'
 
 const ME = { id: 'host', name: 'Hosty', flag: FLAGS[0].id }
 const peer = (name = 'Pal', extra) => ({ name, flag: FLAGS[1].id, ...extra })
@@ -59,7 +60,7 @@ test('untrusted names, flags and junk peers', () => {
     ['d', peer('\u0000\ud800😀😀😀😀😀😀😀')]]))
   const v = h.tick(0)
   assert.deepEqual(v.roster.map(m => m.name), ['Hosty', '<b>Bob</b> a', 'Player', '😀😀😀😀😀😀'])
-  assert.equal(v.roster[1].flag, FLAGS[0].id)
+  assert.equal(v.roster[1].flag, FLAGS[2].id, 'junk reads as the first flag; the host has it and d picked the second')
 })
 
 test('countdown, go, a clear, grace, over, next race, podium, new match', () => {
@@ -240,14 +241,16 @@ test('the View fits net.js: 8 runners, large board, worst names and ids', () => 
   const h = createHost({ id: 'h'.repeat(36), name: '漢'.repeat(12), flag: 'bubble' })
   h.setSize('large')
   const friends = Array.from({ length: 7 }, (_, i) => String(i).repeat(36))
-  h.peers(new Map(friends.map(id => [id, { name: '漢'.repeat(12), flag: 'bubble' }])))
+  const say = [7, Number.MAX_SAFE_INTEGER]
+  h.peers(new Map(friends.map(id => [id, { name: '漢'.repeat(12), flag: 'bubble', say }])))
   h.start(1e12, 0xffffffff)
   let v = h.tick(1e12 + COUNTDOWN)
-  send(h, friends, Object.fromEntries(friends.map(id => [id, rep(v, 599999.4)])))
-  h.report(rep(v, 599999))
+  send(h, friends, Object.fromEntries(friends.map(id => [id, rep(v, 599999.4, { say })])))
+  h.report(rep(v, 599999, { say }))
   h.tick(1e12 + COUNTDOWN + 600000)
   v = h.tick(1e12 + COUNTDOWN + 600000 + GRACE)
   assert.equal(v.race.phase, 'over')
+  assert.ok(v.roster.every(m => m.say), 'all 8 said something')
   for (const r of v.roster) r.wins = 3
   const wire = JSON.stringify({ host: true, s: { n: 1e9, d: v } }) // the room transport's whole presence, in bytes
   const bytes = Buffer.byteLength(wire)
@@ -274,4 +277,117 @@ test('raceEvents', () => {
   const v5 = view([{ id: 'a', k: 2, gone: true }, { id: 'b', pct: 100, ms: 5 }], 'over', { winner: 'b' })
   assert.deepEqual(types(v4, v5), ['left:a', 'win:b'])
   assert.deepEqual(types(v5, view([{ id: 'b' }, { id: 'c' }], 'countdown', { n: 2 })), ['joined:c'])
+})
+
+const flagsOf = v => Object.fromEntries(v.roster.map(m => [m.id, m.flag]))
+const pick = (flag, say) => ({ name: 'Pal', flag, say })
+const sayOf = (v, id) => v.roster.find(m => m.id === id).say
+
+test('flags are never shared: bots give way, the later person moves, picks come back', () => {
+  const h = createHost(ME) // sun
+  h.addBot(); h.addBot()
+  assert.deepEqual(flagsOf(h.tick(0)), { host: 'sun', bot1: 'tide', bot2: 'fin' })
+  h.peers(new Map([['a', pick('tide')]]))
+  assert.deepEqual(flagsOf(h.tick(1)), { host: 'sun', a: 'tide', bot1: 'nova', bot2: 'fin' })
+  // two people with one flag: the later one gets the first free flag, never another person's pick
+  h.peers(new Map([['a', pick('sun')], ['b', pick('tide')]]))
+  assert.deepEqual(flagsOf(h.tick(2)), { host: 'sun', a: 'bubble', b: 'tide', bot1: 'nova', bot2: 'fin' })
+  h.setMe({ name: 'Hosty', flag: 'moon' })
+  assert.equal(flagsOf(h.tick(3)).a, 'sun', 'pick is back')
+  h.setMe({ name: 'Hosty', flag: 'sun' })
+  const v = h.tick(4)
+  assert.equal(new Set(Object.values(flagsOf(v))).size, v.roster.length)
+
+  const all = createHost(ME)
+  all.peers(new Map(Array.from({ length: 7 }, (_, i) => ['p' + i, pick('sun')])))
+  assert.equal(new Set(Object.values(flagsOf(all.tick(0)))).size, FLAGS.length)
+})
+
+test('say: every screen, junk ignored, one per 1.5 s', () => {
+  const h = createHost(ME)
+  const a = say => h.peers(new Map([['a', pick('tide', say)]]))
+  let now = 0
+  for (const junk of [undefined, null, 'gg', 3, {}, [], [0], [0, 1, 2], [8, 1], [-1, 1], [1.5, 1], ['1', 1], [0, '1'], [0, 0], [0, -4], [0, 1.5], [0, 1e300], [0, NaN], { length: 2, 0: 0, 1: 5 }]) {
+    a(junk)
+    assert.equal(sayOf(h.tick(now += 2000), 'a'), null, JSON.stringify(junk))
+  }
+  h.report({ say: [2, 1] }) // lobby
+  a([0, 1])
+  let v = h.tick(now += 2000)
+  assert.deepEqual([sayOf(v, 'host'), sayOf(v, 'a')], [[2, 1], [0, 1]])
+  let taken = 0
+  for (let n = 2; n <= 41; n++) { // spam: 10 a second for 4 s
+    a([1, n])
+    const next = h.tick(now += 100)
+    if (sayOf(next, 'a')[1] !== sayOf(v, 'a')[1]) taken++
+    v = next
+  }
+  assert.equal(taken, 2)
+  a([3, 41])
+  assert.deepEqual(sayOf(h.tick(now += 2000), 'a'), [3, 41], 'a held back one is taken once the gap passes')
+  a([4, 40])
+  assert.deepEqual(sayOf(h.tick(now += 2000), 'a'), [3, 41], 'the counter only rises')
+
+  h.start(now, 5)
+  a([4, 42])
+  assert.deepEqual(sayOf(h.tick(now += 2000), 'a'), [4, 42], 'countdown')
+  v = h.tick(now += COUNTDOWN)
+  for (let i = 0; i < 100 && v.screen !== 'podium'; i++) {
+    if (v.race.phase === 'go') h.report(rep(v, 1000))
+    v = h.tick(now += v.race.phase === 'go' ? 1500 : OVER)
+  }
+  assert.equal(v.screen, 'podium')
+  a([5, 43])
+  assert.deepEqual(sayOf(h.tick(now += 2000), 'a'), [5, 43], 'podium')
+})
+
+test('raceEvents: say, not for people who just joined', () => {
+  const view = (...roster) => ({ roster, race: null })
+  const m = (id, say = null) => ({ id, say })
+  assert.deepEqual(raceEvents(view(m('a'), m('b', [1, 1])), view(m('a', [2, 1]), m('b', [1, 1]), m('c', [3, 9]))),
+    [{ type: 'joined', id: 'c' }, { type: 'say', id: 'a', i: 2 }])
+  assert.deepEqual(raceEvents(view(m('a', [2, 1])), view(m('a', [2, 2]))), [{ type: 'say', id: 'a', i: 2 }])
+})
+
+test('bots talk now and then, one at a time, the same way every time', () => {
+  const play = () => {
+    const h = createHost(ME)
+    for (let i = 0; i < 7; i++) h.addBot()
+    h.start(0, 11)
+    let now = 0, v = h.tick(now), prev = v
+    const log = []
+    while (v.race.n < 3 && now < 2e6) {
+      v = h.tick(now += 100)
+      for (const e of raceEvents(prev, v)) if (e.type === 'say') log.push({ ...e, now, phase: v.race.phase, n: v.race.n })
+      prev = v
+    }
+    return log
+  }
+  const log = play()
+  assert.deepEqual(play(), log)
+  log.forEach((e, i) => {
+    assert.ok(e.id.startsWith('bot') && REACTIONS[e.i])
+    if (i) assert.ok(e.now - log[i - 1].now >= 4000, 'never two close together')
+  })
+  for (const n of [1, 2]) assert.ok(log.some(e => e.n === n && e.phase === 'over' && BOT_SAYS.over.includes(e.i)), 'a word after race ' + n)
+})
+
+test('dive counts races inside a match and resets on rematch; alone is fine', () => {
+  const h = createHost(ME)
+  let now = 0, v
+  for (let match = 0; match < 2; match++) {
+    h.start(now, 3)
+    v = h.tick(now)
+    const dives = []
+    while (v.screen !== 'podium') {
+      if (dives.at(-1) !== v.race.dive) dives.push(v.race.dive)
+      if (v.race.phase === 'go') h.report(rep(v, 1000))
+      v = h.tick(now += v.race.phase === 'go' ? 1500 : OVER)
+    }
+    assert.deepEqual(dives, [1, 2, 3])
+  }
+  h.toLobby()
+  h.start(now, 4)
+  v = h.tick(now)
+  assert.deepEqual([v.race.dive, v.race.n, v.race.runners.length], [1, 7, 1])
 })

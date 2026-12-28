@@ -1,6 +1,7 @@
 // Run: NODE_PATH=$(npm root -g) node test/audio.e2e.mjs   (project served at http://localhost:3000)
 // Renders every sound offline with OfflineAudioContext, through the real js/audio.js code (master volume and
 // compressor included), and measures the output. Nothing is played aloud.
+// The bed and bubbles run on a fake clock (setTimeout is replaced in the page), so 60 s checks take no time.
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -9,6 +10,7 @@ const URL = process.env.DEEP_URL ?? 'http://localhost:3000/dev/audio/';
 const LIMITS = {
   open: 0.09, flag: 0.2, unflag: 0.2, nope: 0.3, boom: 1.4, rise: 0.9, tick: 0.2, go: 0.6,
   lead: 0.6, close: 0.6, clear: 1.0, win: 1.6, lose: 1.0, click: 0.1, join: 0.5,
+  dive: 2.0, say: 0.12, best: 0.8,
 };
 const NAMES = Object.keys(LIMITS);
 const failures = [];
@@ -24,8 +26,11 @@ page.on('pageerror', e => errors.push(String(e)));
 
 // Every AudioContext becomes an offline one of length window.__len; its clock is window.__now, so tests can
 // place sounds at exact times. window.__made counts contexts created, window.__last is the latest.
+// Math.random is seeded so the bubble counts are the same on every run.
 await page.addInitScript(() => {
   window.__now = 0; window.__len = 88200; window.__made = 0; window.__last = null;
+  let s = 12345;
+  Math.random = () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   window.AudioContext = class extends OfflineAudioContext {
     constructor() { super(1, window.__len, 44100); window.__made++; window.__last = this; }
     get currentTime() { return window.__now; }
@@ -81,6 +86,19 @@ const data = await page.evaluate(async (names) => {
   out.muted = await window.__render(1, a => { a.setMuted(true); window.__mg = a.muted; a.play('boom'); });
   out.mutedGetter = window.__mg;
 
+  // flow: a higher step is a higher pitch. Zero crossings in the first 80 ms of the open sound.
+  const zcOf = async (flow) => {
+    window.__len = 8820; window.__now = 0;
+    const a = window.__createAudio(); a.unlock();
+    a.play('open', 1, flow);
+    const buf = await window.__last.startRendering();
+    const d = buf.getChannelData(0); let n = 0;
+    for (let i = 1; i < 3528; i++) if ((d[i - 1] < 0) !== (d[i] < 0)) n++;
+    return n;
+  };
+  out.zcLow = await zcOf(0);
+  out.zcHigh = await zcOf(1);
+
   // no sound before unlock: no context is even created
   const m0 = window.__made;
   const early = window.__createAudio();
@@ -96,10 +114,139 @@ const data = await page.evaluate(async (names) => {
   window.AudioContext = undefined; window.webkitAudioContext = undefined;
   const m2 = window.__made;
   let threw = null;
-  try { const a = window.__createAudio(); a.unlock(); a.play('open'); a.setMuted(true); a.setMuted(false); }
+  try { const a = window.__createAudio(); a.unlock(); a.play('open'); a.setMuted(true); a.setMuted(false); a.scene({ depth: 3, heat: 1 }); }
   catch (e) { threw = String(e); }
   window.AudioContext = saved[0]; window.webkitAudioContext = saved[1];
   out.noContext = { threw, made: window.__made - m2 };
+
+  // ---------- the bed, bubbles and scene() ----------
+  // Count every node made and every node disconnected, from the offline context's base class.
+  const BASE = Object.getPrototypeOf(OfflineAudioContext.prototype);
+  const alive = new Set();
+  let oscMade = 0;
+  for (const m of ['createOscillator', 'createGain', 'createBufferSource', 'createBiquadFilter']) {
+    const orig = BASE[m];
+    BASE[m] = function (...a) { const n = orig.apply(this, a); alive.add(n); if (m === 'createOscillator') oscMade++; return n; };
+  }
+  const origDisc = AudioNode.prototype.disconnect;
+  AudioNode.prototype.disconnect = function (...a) { alive.delete(this); return origDisc.apply(this, a); };
+  // Count parameter writes, to see that scene() is cheap.
+  let setCalls = 0;
+  const origSTAV = AudioParam.prototype.setTargetAtTime;
+  AudioParam.prototype.setTargetAtTime = function (...a) { setCalls++; return origSTAV.apply(this, a); };
+  // Fake clock: setTimeout and clearTimeout run on it, and advance(ms) fires what is due, in order.
+  let timers = [], tid = 1, clock = 0;
+  window.setTimeout = (fn, ms = 0) => { const id = tid++; timers.push({ id, at: clock + (ms || 0), fn }); return id; };
+  window.clearTimeout = (id) => { timers = timers.filter(t => t.id !== id); };
+  const advance = (ms) => {
+    const end = clock + ms;
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at || a.id - b.id);
+      const t = timers[0];
+      if (!t || t.at > end) break;
+      timers.shift(); clock = t.at; window.__now = clock / 1000; t.fn();
+    }
+    clock = end; window.__now = end / 1000;
+  };
+  // A fresh offline context of `secs`, built by script(a), rendered and measured.
+  const renderBed = async (secs, script) => {
+    window.__len = Math.round(secs * 44100); timers = []; clock = 0; window.__now = 0;
+    const a = window.__createAudio();
+    script(a);
+    const buf = await window.__last.startRendering();
+    return stats(buf.getChannelData(0), buf.sampleRate);
+  };
+
+  // scene() before unlock only remembers: no context, then the bed plays what was remembered
+  const pre = window.__createAudio();
+  const m3 = window.__made;
+  pre.scene({ depth: 3, heat: 0.5 });
+  out.beforeUnlockScene = window.__made - m3;
+  out.bedRemembered = await renderBed(20, a => { a.scene({ depth: 3, heat: 0.5 }); a.unlock(); advance(20000); });
+  // bad input never throws
+  let sceneThrew = null;
+  try { const a = window.__createAudio(); a.unlock(); a.scene(); a.scene(null); a.scene({ depth: 'x', heat: NaN }); a.scene({ depth: 99, heat: -4 }); }
+  catch (e) { sceneThrew = String(e); }
+  out.sceneThrew = sceneThrew;
+
+  // cheap: 1000 identical calls touch no parameter; one real change touches a few
+  const L = window.__createAudio();
+  window.__len = 88200; timers = []; clock = 0; window.__now = 0;
+  L.unlock();
+  L.scene({ depth: 3, heat: 0.5 });
+  const s0 = setCalls;
+  for (let i = 0; i < 1000; i++) L.scene({ depth: 3, heat: 0.5 });
+  out.sameCalls = setCalls - s0;
+  const s1 = setCalls;
+  L.scene({ depth: 3, heat: 0.6 });
+  out.heatChangeCalls = setCalls - s1;
+  const s2 = setCalls;
+  L.scene({ depth: 4, heat: 0.6 });
+  out.depthChangeCalls = setCalls - s2;
+
+  // bubbles: per minute at each depth, and no node growth. The bed's fixed nodes are the baseline.
+  L.scene({ depth: 0, heat: 0 });
+  advance(3000);
+  const liveBase = alive.size;
+  const perMinute = {};
+  let maxInFlight = 0;
+  for (const d of [1, 5]) {
+    L.scene({ depth: d, heat: 0 });
+    const o0 = oscMade;
+    for (let m = 0; m < 5; m++) {
+      advance(60000);
+      maxInFlight = Math.max(maxInFlight, alive.size - liveBase);
+    }
+    perMinute[d] = (oscMade - o0) / 5;
+    L.scene({ depth: 0, heat: 0 });
+    advance(2000);
+  }
+  out.perMinute = perMinute;
+  out.liveAfter = alive.size - liveBase;
+  out.maxInFlight = maxInFlight;
+  // long run at heat: 10 minutes, the count stays flat
+  L.scene({ depth: 2, heat: 1 });
+  const flatStart = alive.size;
+  let flatMax = 0;
+  for (let m = 0; m < 10; m++) { advance(60000); flatMax = Math.max(flatMax, alive.size - liveBase); }
+  L.scene({ depth: 0, heat: 0 });
+  advance(2000);
+  out.flatGrowth = alive.size - flatStart;
+  out.flatMax = flatMax;
+  out.flatEnd = alive.size - liveBase;
+
+  // hidden tab: the bed pauses (no bubbles), and it comes back when shown
+  let hiddenFlag = false;
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hiddenFlag });
+  L.scene({ depth: 2, heat: 0 });
+  advance(1000);
+  hiddenFlag = true; document.dispatchEvent(new Event('visibilitychange'));
+  const oh = oscMade;
+  advance(60000);
+  out.hiddenBubbles = oscMade - oh;
+  hiddenFlag = false; document.dispatchEvent(new Event('visibilitychange'));
+  const os = oscMade;
+  advance(60000);
+  out.shownBubbles = oscMade - os;
+  L.scene({ depth: 0, heat: 0 });
+  advance(2000);
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+
+  // bed level: peak with heat 1 at every depth (no effects), and with heat 0
+  out.bedPeaks = {};
+  for (let d = 1; d <= 5; d++) out.bedPeaks[d] = await renderBed(20, a => { a.scene({ depth: d, heat: 1 }); a.unlock(); advance(20000); });
+  out.bedHeat0 = await renderBed(20, a => { a.scene({ depth: 1, heat: 0 }); a.unlock(); advance(20000); });
+  // muted silences the bed (set before unlock, as main.js does on load)
+  out.bedMuted = await renderBed(10, a => { a.setMuted(true); a.scene({ depth: 3, heat: 1 }); a.unlock(); advance(10000); });
+  // bed + 8 players opening at once, and a boom: the compressor keeps it under full scale
+  out.bedPlayers = await renderBed(6, a => {
+    a.scene({ depth: 4, heat: 1 }); a.unlock();
+    for (let i = 0; i < 8; i++) { advance(40); a.play('open', 1, i / 8); }
+    advance(200); a.play('boom'); advance(6000 - clock);
+  });
+
+  AudioParam.prototype.setTargetAtTime = origSTAV;
+  AudioNode.prototype.disconnect = origDisc;
   return out;
 }, NAMES);
 
@@ -134,7 +281,36 @@ check(data.noContext.threw === null && data.noContext.made === 0, `no AudioConte
 check(badAudio.length === 0, 'js/audio.js loads without a 4xx');
 check(errors.length === 0, `no console or page errors (${errors.length}${errors.length ? ': ' + errors[0] : ''})`);
 
+console.log('\n-- flow, scene and bed --');
+check(data.zcHigh > data.zcLow * 1.5, `flow 1 is a higher pitch than flow 0 (zero crossings ${data.zcHigh} vs ${data.zcLow})`);
+check(data.beforeUnlockScene === 0, `scene() before unlock() creates no context (${data.beforeUnlockScene})`);
+check(data.bedRemembered.peak > 0.005, `scene() before unlock() is remembered: bed plays after unlock (peak ${data.bedRemembered.peak.toFixed(4)})`);
+check(data.sceneThrew === null, `scene() with junk input does not throw (${data.sceneThrew})`);
+check(data.sameCalls === 0, `1000 identical scene() calls touch no parameter (${data.sameCalls})`);
+check(data.heatChangeCalls > 0 && data.heatChangeCalls <= 8, `a heat change moves a few parameters with setTargetAtTime (${data.heatChangeCalls})`);
+check(data.depthChangeCalls > 0 && data.depthChangeCalls <= 12, `a depth change moves a few parameters with setTargetAtTime (${data.depthChangeCalls})`);
+for (const d of [1, 5]) {
+  const pm = data.perMinute[d];
+  check(pm >= 2 && pm <= 12, `bubbles at depth ${d}: ${pm.toFixed(1)} a minute (a few)`);
+}
+check(data.perMinute[5] < data.perMinute[1], `deeper is emptier: ${data.perMinute[5].toFixed(1)} a minute at depth 5 vs ${data.perMinute[1].toFixed(1)} at depth 1`);
+check(data.maxInFlight <= 2, `at most one bubble in flight (${data.maxInFlight} nodes)`);
+check(data.liveAfter === 0, `no leaked nodes after 5 minutes of bubbles and scene 0 (${data.liveAfter} left)`);
+check(data.flatGrowth === 0 && data.flatMax <= 2, `10 minutes at depth 2, heat 1: node count flat (growth ${data.flatGrowth}, max in flight ${data.flatMax})`);
+check(data.flatEnd === 0, `node count back to the bed after 10 minutes (${data.flatEnd} left)`);
+check(data.hiddenBubbles === 0, `hidden tab: no bubbles while hidden (${data.hiddenBubbles})`);
+check(data.shownBubbles > 0, `shown again: bubbles return (${data.shownBubbles} nodes in a minute)`);
+for (let d = 1; d <= 5; d++) {
+  const s = data.bedPeaks[d];
+  check(s.peak > 0.01 && s.peak < 0.08, `bed at depth ${d}, heat 1: peak ${s.peak.toFixed(3)} in (0.01, 0.08)`);
+}
+check(data.bedHeat0.peak > 0.01 && data.bedHeat0.peak < 0.08, `bed at heat 0: peak ${data.bedHeat0.peak.toFixed(3)} in (0.01, 0.08)`);
+check(data.bedMuted.peak === 0, `setMuted(true) silences the bed (peak ${data.bedMuted.peak})`);
+check(data.bedPlayers.peak < 0.95, `bed + 8 players + boom: peak ${data.bedPlayers.peak.toFixed(3)} < 0.95, no clipping`);
+check(data.bedPlayers.peak > data.bedPeaks[4].peak * 3, `the effects sit well over the bed (${data.bedPlayers.peak.toFixed(3)} vs bed ${data.bedPeaks[4].peak.toFixed(3)})`);
+
 console.log(`\nmeasured: open peaks ${Math.min(...openPeaks).toFixed(3)}..${Math.max(...openPeaks).toFixed(3)}, 30 opens in 1 s peak ${data.thirty.peak.toFixed(3)}, 200 plays peak ${data.rapid?.peak?.toFixed(3)}`);
+console.log(`measured: bed peaks depth 1..5 at heat 1: ${[1, 2, 3, 4, 5].map(d => data.bedPeaks[d].peak.toFixed(3)).join(' ')}; heat 0 depth 1: ${data.bedHeat0.peak.toFixed(3)}; bubbles a minute: depth 1 ${data.perMinute[1].toFixed(1)}, depth 5 ${data.perMinute[5].toFixed(1)}`);
 await browser.close();
 
 if (failures.length) { console.log(`\nFAILED: ${failures.length}`); process.exit(1); }

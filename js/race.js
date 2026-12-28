@@ -1,11 +1,12 @@
 // The referee. Pure: no DOM, no timers, no Math.random; `now` in ms comes from the caller. See SPEC.md.
 import { SIZES, makeBoard, createField, progress, packOpen, unpackOpen } from './board.js'
 import { createBot } from './bots.js'
-import { BOT_NAMES } from './content.js'
+import { BOT_NAMES, BOT_SAYS, REACTIONS } from './content.js'
 import { FLAGS } from './flags.js'
 
 export const MAX_PLAYERS = 8, WINS = 3, COUNTDOWN = 3000, GRACE = 1200, OVER = 7000, RESTART = 1500
 const TRUST = 2000, BOT_STEP = 100
+const SAY_GAP = 1500, BOT_QUIET = 4000
 
 // Capped in UTF-16 units and free of control characters and lone surrogates, so the View stays small.
 function cleanName(v) {
@@ -22,8 +23,11 @@ const cleanFlag = v => FLAGS.some(f => f.id === v) ? v : FLAGS[0].id
 const nextSeed = (seed, n) => Math.imul(seed ^ n, 0x9E3779B1) + 0x6D2B79F5 >>> 0
 
 export function createHost(me) {
-  let size = 'medium', screen = 'lobby', race = null, races = 0, botCount = 0, friends = new Map()
-  const roster = [{ id: me.id, name: cleanName(me.name), flag: cleanFlag(me.flag), bot: null, wins: 0 }]
+  let size = 'medium', screen = 'lobby', race = null, races = 0, dive = 0, botCount = 0, friends = new Map()
+  let mine = null, botSpoke = -Infinity
+  const roster = [{ id: me.id, name: cleanName(me.name), flag: cleanFlag(me.flag), bot: null, wins: 0, say: null }]
+  const picks = new Map([[me.id, roster[0].flag]]) // the flag each person asked for; the roster has the one they got
+  const spoke = new Map() // id -> when their last say was taken
   const gone = new Set() // ids of people who left but stay listed until the next race
   const inbox = new Map() // id -> latest Report, judged at the next tick because only tick knows the time
   const offset = [...String(me.id)].reduce((a, c) => a + c.charCodeAt(0), 0)
@@ -39,6 +43,8 @@ export function createHost(me) {
   function remove(id) {
     roster.splice(roster.findIndex(m => m.id === id), 1)
     gone.delete(id)
+    picks.delete(id)
+    spoke.delete(id)
     if (race) race.runners = race.runners.filter(r => r.id !== id)
   }
 
@@ -48,7 +54,7 @@ export function createHost(me) {
       if (m.bot !== null) continue
       const d = friends.get(m.id), r = runner(m.id)
       if (d) {
-        m.name = cleanName(d.name); m.flag = cleanFlag(d.flag)
+        m.name = cleanName(d.name); picks.set(m.id, cleanFlag(d.flag))
         gone.delete(m.id)
         if (r) r.gone = false
       } else if (r) {
@@ -65,8 +71,48 @@ export function createHost(me) {
         remove(bot.id)
       }
       const at = roster.findIndex(m => m.bot !== null)
-      roster.splice(at < 0 ? roster.length : at, 0, { id, name: cleanName(d.name), flag: cleanFlag(d.flag), bot: null, wins: 0 })
+      picks.set(id, cleanFlag(d.flag))
+      roster.splice(at < 0 ? roster.length : at, 0, { id, name: cleanName(d.name), flag: null, bot: null, wins: 0, say: null })
     }
+    dealFlags()
+  }
+
+  // No two alike: picks go to people in roster order, then whoever lost out, then bots keep or move.
+  function dealFlags() {
+    const used = new Set(), rest = []
+    const take = (m, f) => { m.flag = f; used.add(f) }
+    for (const m of roster) {
+      if (m.bot !== null) continue
+      if (used.has(picks.get(m.id))) rest.push(m); else take(m, picks.get(m.id))
+    }
+    // those who can keep their current flag do so before anyone is handed a new one
+    for (const m of roster) if (m.bot !== null) rest.push(m)
+    const keep = rest.filter(m => m.flag && !used.has(m.flag) && used.add(m.flag))
+    for (const m of rest) if (!keep.includes(m)) take(m, FLAGS.find(f => !used.has(f.id)).id)
+  }
+
+  // A say is [index into REACTIONS, counter]. Taken when the counter rises, at most one per SAY_GAP.
+  // Reports repeat, so a too-early one is taken once the gap has passed.
+  function hear(now) {
+    for (const m of roster) {
+      if (m.bot !== null) continue
+      const say = (m.id === me.id ? mine : friends.get(m.id))?.say
+      if (!Array.isArray(say) || say.length !== 2) continue
+      const [i, n] = say
+      if (!Number.isInteger(i) || i < 0 || i >= REACTIONS.length || !Number.isSafeInteger(n)) continue
+      if (n <= (m.say?.[1] ?? 0) || now - spoke.get(m.id) < SAY_GAP) continue
+      m.say = [i, n]
+      spoke.set(m.id, now)
+    }
+  }
+
+  // One bot at a time. The phrase comes from the race's own numbers, so it replays the same.
+  function botSay(id, kind, pick, now) {
+    const m = member(id)
+    if (!m || now - botSpoke < BOT_QUIET) return false
+    m.say = [BOT_SAYS[kind][pick % BOT_SAYS[kind].length], (m.say?.[1] ?? 0) + 1]
+    botSpoke = now
+    return true
   }
 
   function clearOut() {
@@ -80,7 +126,7 @@ export function createHost(me) {
     clearOut()
     const board = makeBoard(size, seed, 1), open = packOpen(createField(board).open)
     race = {
-      n: ++races, seed, phase: 'countdown', at: now, winner: null, graceEnd: 0, botT: 0, boards: new Map([[1, board]]),
+      n: ++races, dive: ++dive, talked: false, seed, phase: 'countdown', at: now, winner: null, graceEnd: 0, botT: 0, boards: new Map([[1, board]]),
       runners: roster.map((m, i) => ({
         id: m.id, k: 1, open, pct: 0, ms: 0, place: 0, gone: false,
         bot: m.bot === null ? null : createBot(size, seed, m.bot, i),
@@ -118,11 +164,16 @@ export function createHost(me) {
       race.botT = Math.min(elapsed, race.botT + BOT_STEP)
       for (const r of bots) {
         if (r.ms) continue
+        const was = r.k
         r.bot.tick(race.botT)
         const { k, board, field } = r.bot
         r.k = k; r.open = packOpen(field.open)
         r.pct = Math.floor(progress(board, field.open) * 100)
-        if (!field.left) { cleared(r, race.botT, now); first = Math.min(first, r.ms) }
+        const pick = (race.seed >>> 8) + k + roster.findIndex(m => m.id === r.id)
+        if (!field.left) {
+          cleared(r, race.botT, now); first = Math.min(first, r.ms)
+          botSay(r.id, 'clear', pick, now)
+        } else if (k > was && pick % 2) botSay(r.id, 'boom', pick >> 1, now) // every other boom is plenty
       }
     }
   }
@@ -148,7 +199,14 @@ export function createHost(me) {
       }
       runBots(now)
       if (race.graceEnd && now >= race.graceEnd) finish(now)
-    } else if (now - race.at >= OVER) {
+    } else if (now - race.at < OVER) {
+      // one bot has the last word, as soon as the bots have been quiet long enough
+      const bots = race.runners.filter(r => r.bot)
+      if (!race.talked && bots.length) {
+        const pick = (race.seed >>> 8) + race.n
+        race.talked = botSay(bots[pick % bots.length].id, 'over', pick, now)
+      }
+    } else {
       if (roster.some(m => m.wins >= WINS)) screen = 'podium'
       else startRace(now, nextSeed(race.seed, race.n))
     }
@@ -161,7 +219,7 @@ export function createHost(me) {
       const left = race.phase === 'countdown' ? COUNTDOWN : OVER
       const t = race.phase === 'go' ? now - race.at : screen === 'podium' ? 0 : Math.max(0, left - (now - race.at))
       r = {
-        n: race.n, seed: race.seed, phase: race.phase, t: Math.round(t), winner: race.winner,
+        n: race.n, dive: race.dive, seed: race.seed, phase: race.phase, t: Math.round(t), winner: race.winner,
         runners: race.runners.map(({ id, k, open, pct, ms, place, gone }) => ({ id, k, open, pct, ms, place, gone })),
       }
     }
@@ -169,17 +227,18 @@ export function createHost(me) {
   }
 
   return {
-    setMe({ name, flag }) { roster[0].name = cleanName(name); roster[0].flag = cleanFlag(flag) },
+    setMe({ name, flag }) { roster[0].name = cleanName(name); picks.set(me.id, cleanFlag(flag)); dealFlags() },
     setSize(s) { if (screen === 'lobby' && Object.hasOwn(SIZES, s)) size = s },
     addBot() {
       if (screen !== 'lobby' || roster.length >= MAX_PLAYERS) return
-      const used = new Set(roster.map(m => m.name)), flags = new Set(roster.map(m => m.flag))
+      const used = new Set(roster.map(m => m.name))
       let i = offset + botCount
       for (let tries = 0; used.has(cleanName(BOT_NAMES[i % BOT_NAMES.length])) && tries < BOT_NAMES.length; tries++) i++
       roster.push({
         id: 'bot' + ++botCount, name: cleanName(BOT_NAMES[i % BOT_NAMES.length]),
-        flag: (FLAGS.find(f => !flags.has(f.id)) ?? FLAGS[0]).id, bot: 0, wins: 0,
+        flag: null, bot: 0, wins: 0, say: null,
       })
+      dealFlags()
     },
     cycleBot(id) { const m = member(id); if (screen === 'lobby' && m && m.bot !== null) m.bot = (m.bot + 1) % 3 },
     removeBot(id) { if (screen === 'lobby' && typeof member(id)?.bot === 'number') { remove(id); sync() } },
@@ -192,10 +251,11 @@ export function createHost(me) {
       }
       sync()
     },
-    report(rep) { if (rep) inbox.set(me.id, rep) },
+    report(rep) { if (rep) { mine = rep; inbox.set(me.id, rep) } },
     start(now, seed) {
       if (screen === 'race') return
       for (const m of roster) m.wins = 0
+      dive = 0
       startRace(now, seed >>> 0)
     },
     toLobby() {
@@ -204,7 +264,7 @@ export function createHost(me) {
       for (const m of roster) m.wins = 0
       clearOut()
     },
-    tick(now) { advance(now); return view(now) },
+    tick(now) { hear(now); advance(now); return view(now) },
   }
 }
 
@@ -220,10 +280,12 @@ function leader(view) {
 export function raceEvents(prev, view) {
   const out = []
   if (!prev) return out
-  const add = (type, id) => out.push({ type, id })
+  const add = (type, id, more) => out.push({ type, id, ...more })
   const a = prev.race, b = view.race
   const before = new Set(prev.roster.map(m => m.id)), after = new Set(view.roster.map(m => m.id))
   for (const id of after) if (!before.has(id)) add('joined', id)
+  const said = new Map(prev.roster.map(m => [m.id, m.say?.[1] ?? 0]))
+  for (const m of view.roster) if (m.say && said.has(m.id) && m.say[1] > said.get(m.id)) add('say', m.id, { i: m.say[0] })
   for (const id of before) if (!after.has(id) && !a?.runners.some(r => r.id === id && r.gone)) add('left', id)
   if (!b) return out
   const same = a?.n === b.n

@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="story.css">
+<link rel="stylesheet" href="recap.css">
 </head>
 <body data-screen="menu">
 <canvas id="board" tabindex="-1" role="application" aria-label="Your minefield. Arrows or WASD move, Space opens, F flags."></canvas>
@@ -40,6 +41,7 @@
     <div class="pair">
       <button id="bSolo" class="btn">Race the bots</button>
       <button id="bJoin" class="btn">Join with a code</button>
+      <button id="bDaily" class="btn">Daily dive<small id="dailyState">A new board today</small></button>
     </div>
   </div>
 
@@ -63,6 +65,17 @@
     <p id="errText" role="alert"></p>
     <button id="bRetry" class="btn primary">Try again</button>
     <button class="btn back">Back to menu</button>
+  </div>
+
+  <div class="stack state" data-v="daily" hidden>
+    <h2 id="dailyTitle" tabindex="-1">Daily dive</h2>
+    <p id="dailyTime"></p>
+    <p id="dailyText"></p>
+    <div id="dailyCoach"></div>
+    <button id="bShare" class="btn primary">Copy result</button>
+    <input id="shareField" readonly aria-label="Your result, to copy" hidden>
+    <button id="bBots" class="btn">Race the bots</button>
+    <button class="btn ghost back">Back to menu</button>
   </div>
 
   <footer class="foot rise" style="--i:3">
@@ -89,9 +102,10 @@
     <label><input type="radio" name="size" value="small"><span>Small</span></label>
     <label><input type="radio" name="size" value="medium" checked><span>Medium</span></label>
     <label><input type="radio" name="size" value="large"><span>Large</span></label>
+    <p id="best" class="cap"></p>
   </fieldset>
   <div class="stack rise" style="--i:3">
-    <h3 id="count">Racers</h3>
+    <div class="head"><h3 id="count">Racers</h3><button class="btn icon react" popovertarget="reactions" aria-label="Say something"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H11l-5 4v-4H4z"/></svg></button></div>
     <ul id="roster"></ul>
     <button id="bAddBot" class="btn">Add a bot</button>
   </div>
@@ -117,6 +131,7 @@
     <div id="mine-progress" aria-hidden="true"><i></i></div>
     <ul id="rivals" aria-label="Rivals"></ul>
     <div class="tools">
+      <button class="btn icon react" popovertarget="reactions" aria-label="Say something"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H11l-5 4v-4H4z"/></svg></button>
       <button class="btn icon sound" aria-pressed="true" aria-label="Sound">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="on" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/><path class="off" d="m16 9 6 6m0-6-6 6"/></svg>
       </button>
@@ -137,10 +152,13 @@
     <p id="big" role="status"></p>
     <p id="callout" role="status"></p>
     <p id="keys" hidden><kbd>Click</kbd> open <kbd>Right click</kbd> flag <kbd>Arrows</kbd> move <kbd>Space</kbd> open <kbd>F</kbd> flag</p>
+    <p id="mySay" data-who></p>
+    <p id="watchNote" role="status" hidden></p>
     <div id="result" hidden>
       <img id="resFlag" alt="">
       <h2 id="resTitle"></h2>
       <p id="resText"></p>
+      <div id="resExtra"><div id="resChart"></div><div id="resCoach"></div></div>
       <p id="resNext" class="cap"></p>
     </div>
   </div>
@@ -154,10 +172,19 @@
     <button id="bRematch" class="btn primary">Rematch</button>
     <button id="bToLobby" class="btn">Back to lobby</button>
     <p id="resWait" role="status" hidden>Waiting for the host…</p>
-    <button class="btn ghost leave">Leave</button>
+    <div class="leaveRow"><button class="btn icon react" popovertarget="reactions" aria-label="Say something"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H11l-5 4v-4H4z"/></svg></button><button class="btn ghost leave">Leave</button></div>
+  </div>
+  <div id="pdMines" class="rise" style="--i:5" hidden>
+    <div class="nav">
+      <button id="bPrevMine" class="btn icon" aria-label="Previous mine"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
+      <p id="mineNo" role="status"></p>
+      <button id="bNextMine" class="btn icon" aria-label="Next mine"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button>
+    </div>
+    <div id="mineCard"></div>
   </div>
 </section>
 
+<div id="reactions" popover aria-label="Say something"></div>
 <p id="live" class="sr" aria-live="polite"></p>
 <p id="netBanner" role="status" hidden></p>
 <p id="toast" role="status"></p>

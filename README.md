@@ -1,10 +1,12 @@
 # Deep Sweep
 
-Minesweeper, but it's a race. Up to 8 players get the same board, and the first to open every safe tile wins. First to 3 wins takes the match. Hit a mine and you start over on a new board.
+Minesweeper, but it's a race. Up to 8 players get the same board, and the first to open every safe tile wins. First to 3 wins takes the match. Hit a mine and you start over on a new board. Every race goes deeper, from the sunlit shallows down to the trench at 10,000 m.
 
 **Play:** https://proffesserpp.github.io/deepsweeper/
 
-Hit **Play with friends** and send the invite link or the 4-letter code. The host has to keep the game open. No friends around? Race the bots.
+Hit **Play with friends** and send the invite link or the 4-letter code. The host has to keep the game open. No friends around? Race the bots, or try the **Daily dive**: one board a day, the same for everyone, against the clock.
+
+After each race you get a chart of who led when, and a look at the mine that got you: which numbers gave it away, or the safe move you missed. Join in the middle of a race and you watch the leader until the next one. Tap a racer to watch them instead.
 
 ## Controls
 
@@ -13,6 +15,8 @@ Hit **Play with friends** and send the invite link or the 4-letter code. The hos
 | Mouse | Click | Right click |
 | Touch | Tap | Hold, or switch to Flag |
 | Keyboard | Arrows or WASD to move, Space | F |
+
+Keys 1 to 8 send a quick reaction, like "gg" or "cooked". On a phone, use the speech bubble button.
 
 ## Run it yourself
 

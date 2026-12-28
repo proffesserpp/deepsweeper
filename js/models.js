@@ -16,22 +16,24 @@ function toGeometry(pos, nor, col, uv) {
   return geo;
 }
 
-// parts: [geometry, hex, position?, rotation?, scale?]; merged into one non-indexed geometry
+// parts: [geometry, hex, position?, rotation?, scale?, glow?]; merged into one non-indexed geometry
 function bake(parts) {
-  const pos = [], nor = [], col = [];
+  const pos = [], nor = [], col = [], lit = [];
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
   const p = new THREE.Vector3(), s = new THREE.Vector3();
-  for (const [src, hex, at = [0, 0, 0], rot = [0, 0, 0], scale = [1, 1, 1]] of parts) {
+  for (const [src, hex, at = [0, 0, 0], rot = [0, 0, 0], scale = [1, 1, 1], glow = 0] of parts) {
     const g = src.index ? src.toNonIndexed() : src.clone();
     g.applyMatrix4(m.compose(p.set(...at), q.setFromEuler(e.set(...rot)), s.set(...scale)));
     color.set(hex);
     for (const v of g.attributes.position.array) pos.push(v);
     for (const v of g.attributes.normal.array) nor.push(v);
-    for (let i = 0; i < g.attributes.position.count; i++) col.push(color.r, color.g, color.b);
+    for (let i = 0; i < g.attributes.position.count; i++) col.push(color.r, color.g, color.b), lit.push(glow);
     g.dispose();
     src.dispose();
   }
-  return toGeometry(pos, nor, col);
+  const geo = toGeometry(pos, nor, col);
+  if (lit.some(Boolean)) geo.setAttribute('aGlow', new THREE.Float32BufferAttribute(lit, 1));
+  return geo;
 }
 
 // rotation that turns +Y onto the direction a -> b
@@ -144,10 +146,12 @@ export const clothGeometry = once(() => {
 
 // lighter towards the top, so the silhouettes keep some form even unlit
 function shade(geo, low = '#0b2029', high = '#2a5563') {
-  const { position, color: col } = geo.attributes;
+  if (!geo.attributes.aGlow) geo.setAttribute('aGlow', new THREE.Float32BufferAttribute(geo.attributes.position.count, 1));
+  const { position, color: col, aGlow } = geo.attributes;
   const { min, max } = geo.boundingBox;
   const a = new THREE.Color(low), b = new THREE.Color(high);
   for (let i = 0; i < position.count; i++) {
+    if (aGlow.getX(i)) continue;
     color.lerpColors(a, b, (position.getY(i) - min.y) / (max.y - min.y || 1));
     col.setXYZ(i, color.r, color.g, color.b);
   }
@@ -183,30 +187,35 @@ function mooredMines() {
   return shade(bake(parts));
 }
 
-function whale() {
-  // [x, half width, half height, lift] from nose to tail stock
-  const rings = [[6, .5, .35, 0], [5, 1.35, .9, 0], [3, 1.9, 1.35, 0], [.5, 1.75, 1.25, 0], [-2.2, 1.05, .8, .1], [-4.4, .45, .42, .35], [-5.6, .26, .25, .55]];
-  const N = 10, pos = [];
+// a body of rings [x, half width, half height, lift?], listed from the nose (at x = nose) to the tail
+function loft(rings, nose, N = 10) {
+  const pos = [];
   const at = (i, k) => {
-    const [x, w, h, lift] = rings[i], a = k / N * Math.PI * 2;
+    const [x, w, h, lift = 0] = rings[i], a = k / N * Math.PI * 2;
     return [x, lift + Math.sin(a) * h, Math.cos(a) * w];
   };
   for (let k = 0; k < N; k++) {
     for (let i = 0; i < rings.length - 1; i++) {
       pos.push(...at(i, k), ...at(i + 1, k), ...at(i + 1, k + 1), ...at(i, k), ...at(i + 1, k + 1), ...at(i, k + 1));
     }
-    pos.push(6.5, 0, 0, ...at(0, k), ...at(0, k + 1));
+    pos.push(nose, rings[0][3] ?? 0, 0, ...at(0, k), ...at(0, k + 1));
   }
   const body = new THREE.BufferGeometry();
   body.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   body.computeVertexNormals();
+  return body;
+}
+
+function whale() {
+  // from nose to tail stock
+  const body = loft([[6, .5, .35], [5, 1.35, .9], [3, 1.9, 1.35], [.5, 1.75, 1.25], [-2.2, 1.05, .8, .1], [-4.4, .45, .42, .35], [-5.6, .26, .25, .55]], 6.5);
   const parts = [[body, '#000000'],
     plate([[-5.2, 0], [-6.4, 1], [-7.4, 2.7], [-6.9, .7], [-6.6, 0], [-6.9, -.7], [-7.4, -2.7], [-6.4, -1]], .7, .2)];
   for (const s of [1, -1]) parts.push(plate([[3.2, s * 1.5], [1.6, s * 3.2], [-.6, s * 4.3], [1.2, s * 1.6]], -.45, .22));
   return shade(bake(parts));
 }
 
-function wreck() {
+function wreck(lamps) {
   // a freighter broken in two
   const bow = [[6.5, 0], [4.6, 1.35], [1.9, 1.7], [.7, 1.65], [1.4, .7], [.5, 0], [1.3, -.8], [.8, -1.65], [4.6, -1.35]];
   const stern = [[-.4, 1.6], [-4.8, 1.55], [-6, .8], [-6, -.8], [-4.8, -1.55], [-.7, -1.6], [-.1, -.6], [-.9, .2]];
@@ -216,6 +225,9 @@ function wreck() {
   parts.push(rod([-2.4, -.2, .4], [-2.4, 1.5, .5], .55, .48, 8, '#000000'));
   parts.push(beam([3, 0, 0], [3.4, 1.4, 2.9], .14), beam([3.2, .8, 1.3], [3.3, .8, .2], .1));
   for (const [x, z] of [[2.2, -.1], [3.9, -.05], [-1.3, .55]]) parts.push(box(1.1, .25, 1.5, [x, .05, z], [0, x * .04, 0]));
+  // in the abyss things have grown along the rails, and they shine
+  if (lamps) for (const [x, z] of [[5.6, .8], [4.4, 1.35], [3.2, 1.45], [2, 1.55], [-1, 2], [-2.2, 1.9], [-3.4, 1.75], [-4.6, 1.55], [5.6, -.8], [4.4, -1.3], [3.2, -1.4], [2, -1.5]])
+    parts.push(orb(.17, [x, x > 0 ? .1 : -.2, z], '#8fe3cc', .8));
   return shade(bake(parts));
 }
 
@@ -246,6 +258,191 @@ function sunkenBridge() {
   return shade(geo);
 }
 
+// ---- deeper ----
+// Glowing vertices carry aGlow > 0 and their colour is the colour of the light.
+
+const orb = (r, at, hex, glow = 0, scale) => [new THREE.IcosahedronGeometry(r, glow && r < .4 ? 0 : 1), hex, at, undefined, scale, glow];
+const lamp = (w, h, d, at, hex, glow, rot) => [new THREE.BoxGeometry(w, h, d), hex, at, rot, undefined, glow];
+// a tapering limb through the points
+const limb = (pts, r0, r1, sides = 4) => pts.slice(1).map((b, i) => {
+  const r = k => r0 + (r1 - r0) * k / (pts.length - 1);
+  return rod(pts[i], b, r(i), r(i + 1), sides, '#000000', true);
+});
+const wave = (n, fn) => Array.from({ length: n + 1 }, (_, i) => fn(i / n));
+const centred = parts => { const g = bake(parts); g.center(); return shade(g); };
+
+function kelp() {
+  // long fronds streaming from one holdfast towards +x, with broad leaves and small floats
+  const parts = [orb(1.1, [-7, -1, 0], '#000000', 0, [1, .6, 1.3])];
+  [[-5, 6, 0], [-2.2, 7.5, 1.7], [.4, 5, 3.2], [2.8, 7, .9], [5.2, 4.5, 2.4]].forEach(([spread, len, phase]) => {
+    const at = t => [-7 + t * (len + 7), t * 1.2 - 1, spread * t + Math.sin(t * 9 + phase) * .9 * t];
+    parts.push(...limb(wave(10, at), .24, .08));
+    for (let i = 2; i <= 10; i++) {
+      const [x, y, z] = at(i / 10), s = i % 2 ? 1 : -1;
+      parts.push(plate([[x, z], [x + .5, z + s * .7], [x + 1.9, z + s * 1.15], [x + 1.1, z + s * .2]], y, .08));
+      if (i % 3 === 1) parts.push(orb(.22, [x, y + .2, z], '#6fbf9a', .45));
+    }
+  });
+  return centred(parts);
+}
+
+function streetcar() {
+  // a Portland streetcar in three sections, still on a bit of track, its lights somehow on
+  const parts = [];
+  const nose = s => [[s * 4.4, 1.35], [s * 6, 1.2], [s * 7, .55], [s * 7, -.55], [s * 6, -1.2], [s * 4.4, -1.35]];
+  for (const s of [1, -1]) {
+    parts.push(plate(nose(s), 1, 2));
+    parts.push(lamp(.18, .12, .5, [s * 6.95, 1.05, 0], '#ffd99a', 1), lamp(.6, .08, 1.7, [s * 5.9, 1.02, 0], '#ffd99a', .35));
+  }
+  parts.push(box(5.4, 2, 2.7, [0, 0, 0]), box(1.6, .2, 1.5, [-1.2, 1.1, 0]), box(1.2, .25, 1.2, [1.5, 1.1, 0]));
+  for (const x of [-3.55, 3.55]) parts.push(box(1.7, 1.5, 2.1, [x, -.1, 0]));
+  // the two rows of windows, just proud of the roof edge
+  for (const x of [-6, -5.1, -2.1, -1.05, 0, 1.05, 2.1, 5.1, 6]) {
+    for (const z of [-1, 1]) parts.push(lamp(.7, .1, .34, [x, 1.05, z * (Math.abs(x) > 5.5 ? .85 : 1.05)], '#ffd99a', .75));
+  }
+  // pantograph
+  const top = [-.2, 2.3, 0];
+  for (const z of [-.9, .9]) parts.push(beam([.6, 1.1, 0], [-.2, 1.7, z], .08), beam([-.2, 1.7, z], top, .08), beam([-1, 1.1, 0], [-.2, 1.7, z], .08));
+  parts.push(box(.2, .1, 2.6, top));
+  for (const z of [-.95, .95]) parts.push(box(19, .14, .18, [.6, -1.15, z]));
+  for (let x = -8.4; x <= 10; x += 1.15) if (Math.abs(x) > 7) parts.push(box(.3, .1, 2.7, [x, -1.25, 0]));
+  // wider than life, or it reads as a stick from far above
+  return shade(bake(parts).scale(1, 1, 1.35).center());
+}
+
+function jelly() {
+  // bell to +x, tentacles trailing to -x, a glowing four leaf clover inside
+  const parts = [[new THREE.SphereGeometry(3.2, 18, 6, 0, Math.PI * 2, 0, Math.PI / 2), '#000000', [3, 0, 0], undefined, [1, .55, 1]]];
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2 + Math.PI / 4;
+    const g = new THREE.TorusGeometry(.62, .17, 4, 10);
+    parts.push([g, '#b9a6ee', [3 + Math.cos(a), 1.75, Math.sin(a)], [Math.PI / 2, 0, 0], undefined, .55]);
+  }
+  for (let i = 0; i < 16; i++) {
+    const a = i * Math.PI / 8;
+    parts.push(orb(.24, [3 + Math.cos(a) * 3.25, 0, Math.sin(a) * 3.25], '#8fd8ea', .7));
+  }
+  for (let i = 0; i < 7; i++) {
+    const z = (i - 3) * .9, len = i % 2 ? 9.5 : 7;
+    parts.push(...limb(wave(9, t => [1.2 - t * len, -.3 - t, z * (1 + t * .7) + Math.sin(t * 8 + i * 1.3) * .7 * t]), .2, .06, 3));
+    parts.push(orb(.16, [1.2 - len, -1.3, z * 1.7 + Math.sin(8 + i * 1.3) * .7], '#b9a6ee', .7));
+  }
+  return centred(parts);
+}
+
+function squid() {
+  // pointed mantle and arrow fin to +x, arms and two long clubbed tentacles to -x
+  const parts = [[loft([[6, .45, .35], [4, 1.25, .9], [1.5, 1.45, 1], [-1.2, 1.15, .8]], 7.4), '#000000'],
+    plate([[7.4, 0], [4.6, 3], [3.2, 0], [4.6, -3]], .1, .2),
+    orb(1.15, [-2, 0, 0], '#000000', 0, [1.1, .7, 1])];
+  for (const s of [-1, 1]) {
+    parts.push(orb(.55, [-1.9, .55, s * .95], '#bfeef2', .65));
+    for (let i = 0; i < 4; i++) {
+      const spread = s * (.5 + i * 1.05);
+      parts.push(...limb(wave(6, t => [-2.6 - t * (5.2 - i * .7), -t * .6, s * .4 + spread * t + Math.sin(t * 6 + i) * .5 * t]), .34, .07));
+    }
+    const tip = [-10.2, -.6, s * 2.2];
+    parts.push(...limb(wave(7, t => [-2.6 - t * 7.6, -t * .6, s * (.2 + 2 * t + Math.sin(t * 3.14) * 1.6)]), .17, .14, 3));
+    parts.push(orb(.6, tip, '#000000', 0, [2, .4, 1]), orb(.2, [-10.6, -.3, s * 2.2], '#7fe0d0', .9));
+    for (const [x, z] of [[5, .5], [3.5, .9], [2, 1], [.5, .95], [-.8, .75]]) parts.push(orb(.16, [x, 1.02, s * z], '#7fe0d0', .75));
+  }
+  return centred(parts);
+}
+
+function angler() {
+  // faces +x: round body, gaping jaw with teeth, and the lure held out ahead
+  const parts = [[loft([[3.6, 2.3, 1], [2.2, 3.3, 1.9], [0, 3, 2], [-2.4, 1.6, 1.3], [-4.2, .5, .6]], 2.6, 12), '#000000'],
+    plate([[-3.8, 0], [-6.8, 2.6], [-6, 0], [-6.8, -2.6]], .1, .2)];
+  // underslung jaw, jutting past the upper lip
+  const jaw = wave(10, t => { const a = (t - .5) * Math.PI; return [2.6 + Math.cos(a) * 2.6, -.5, Math.sin(a) * 2.7]; });
+  parts.push(...limb(jaw, .4, .4));
+  for (let i = 1; i < 10; i++) {
+    const [x, , z] = jaw[i];
+    parts.push(rod([x, -.4, z], [x - .5, 1.1, z * .88], .22, 0, 4, '#000000'));
+    parts.at(-1).push(undefined, .2);
+    parts.at(-1)[1] = '#8fb8b4';
+  }
+  for (const s of [-1, 1]) {
+    parts.push(plate([[.4, s * 2.6], [-1, s * 4.9], [-2.6, s * 4.4], [-1.4, s * 2.3]], -.2, .2));
+    parts.push(orb(.34, [2.5, 1.7, s * 1.5], '#d8f6c8', .65));
+  }
+  const rodLine = [[1, 1.9, 0], [2.6, 3.4, .5], [4.8, 3.8, 1.1], [6.8, 3, 1.1], [7.8, 2, .5]];
+  parts.push(...limb(rodLine, .24, .1));
+  parts.push(orb(.75, [7.9, 1.8, .4], '#d8ffd0', 1));
+  for (let i = 0; i < 6; i++) {
+    const a = i * Math.PI / 3 + .3;
+    parts.push(orb(.14, [7.9 + Math.cos(a) * 1.35, 1.6, .4 + Math.sin(a) * 1.35], '#d8ffd0', .6));
+  }
+  return centred(parts);
+}
+
+function vents() {
+  // chimneys on a mound, hot mouths and cracks running out between them
+  const parts = [];
+  const hot = '#ff9a5c';
+  for (const [x, z, r, h] of [[0, 0, 2.1, 3.6], [-4, 2.2, 1.4, 2.6], [3.8, 2.6, 1.1, 2], [3.6, -2.6, 1.5, 3], [-3, -3, .9, 1.6]]) {
+    parts.push(rod([x, -1, z], [x + .2, h * .5, z], r * 1.25, r * .75, 8, '#000000', true),
+      rod([x + .2, h * .5, z], [x, h, z + .15], r * .75, r * .5, 8, '#000000', true));
+    parts.push([new THREE.TorusGeometry(r * .5, r * .16, 4, 10), hot, [x, h, z + .15], [Math.PI / 2, 0, 0], undefined, .75]);
+    parts.push([new THREE.CircleGeometry(r * .36, 8), '#ffd29a', [x, h - .05, z + .15], [-Math.PI / 2, 0, 0], undefined, 1]);
+  }
+  for (const line of [[[0, 0], [-1.8, 1.6], [-4, 2.2], [-6.4, 1.4]], [[0, 0], [2, -.8], [3.6, -2.6], [6.6, -2.2]], [[0, 0], [1.2, 2.4], [3.8, 2.6], [5, 4.6]], [[0, 0], [-1.2, -2], [-3, -3], [-5.6, -2.6]]]) {
+    parts.push(...limb(line.map(([x, z]) => [x, -.8, z]), .17, .05, 3).map(p => [p[0], hot, p[2], p[3], undefined, .55]));
+  }
+  // tube worms
+  for (let i = 0; i < 26; i++) {
+    const a = i * 2.4, d = 4.6 + (i % 5) * .5, x = Math.cos(a) * d * 1.2, z = Math.sin(a) * d * .85;
+    parts.push(rod([x, -1, z], [x + .2, .1, z + .1], .12, .12, 4, '#000000', true), orb(.2, [x + .2, .2, z + .1], '#d8705e', .3));
+  }
+  return centred(parts);
+}
+
+function sturgeon() {
+  // Herman: snout to +x, barbels, three rows of bony plates, shark-like tail
+  const rings = [[10, .7, .45], [8, 1.35, .9], [5.5, 2.3, 1.55], [1.5, 2.25, 1.6], [-3, 1.55, 1.15], [-7, .7, .7], [-9.2, .42, .45]];
+  const parts = [[loft(rings, 13, 12), '#000000'],
+    plate([[-8.6, .3], [-13.6, 3.9], [-11.6, .9], [-11.4, 0], [-12, -1.7], [-8.6, -.4]], .25, .25)];
+  for (const s of [-1, 1]) {
+    parts.push(plate([[5.2, s * 1.9], [3.6, s * 4.8], [2, s * 5], [2.8, s * 1.9]], -.4, .25));
+    parts.push(plate([[-3, s * 1.2], [-5, s * 2.8], [-5.8, s * 2.5], [-4.8, s * .9]], -.4, .2));
+    parts.push(orb(.3, [8.7, .75, s * .9], '#ffe2a8', .8));
+    for (const [x, out] of [[10.4, .5], [10.9, .2]]) {
+      parts.push(...limb([[x, -.2, s * out], [x + .5, -.4, s * (out + 1)], [x - .1, -.6, s * (out + 1.9)]], .13, .05, 3));
+    }
+  }
+  // the plates: a ridge down the back and one along each flank, faintly lit
+  const at = x => { const i = Math.max(1, rings.findIndex(r => r[0] < x)), a = rings[i - 1], b = rings[i], t = (x - a[0]) / (b[0] - a[0]); return [a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; };
+  for (let x = 7; x > -8; x -= 1.25) {
+    const [w, h] = at(x), r = .18 + w * .14;
+    parts.push([new THREE.OctahedronGeometry(r), '#8fc7c4', [x, h, 0], undefined, [1.6, .7, 1], .3]);
+    for (const s of [-1, 1]) parts.push([new THREE.OctahedronGeometry(r * .7), '#8fc7c4', [x - .6, h * .55, s * w * .84], undefined, [1.6, .8, 1], .18]);
+  }
+  return centred(parts);
+}
+
+function arches() {
+  // a ruined arcade lying flat on the floor, so the arches show from above
+  const parts = [];
+  const stone = (a, b, w = .9) => {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    return box(Math.hypot(dx, dz) + .25, .8, w, [(a[0] + b[0]) / 2, 0, (a[1] + b[1]) / 2], [0, -Math.atan2(dz, dx), 0]);
+  };
+  [[-5.4, 7], [0, 7], [5.4, 3]].forEach(([cx, blocks]) => {
+    // pointed gothic curve from the left springing over to the right, the last arch broken off
+    const curve = [[-2.3, 1], [-2.25, -.9], [-1.8, -2.4], [-1, -3.5], [0, -4.3], [1, -3.5], [1.8, -2.4], [2.25, -.9], [2.3, 1]];
+    for (let i = 0; i < blocks; i++) parts.push(stone([cx + curve[i][0], curve[i][1]], [cx + curve[i + 1][0], curve[i + 1][1]]));
+  });
+  for (const x of [-7.7, -3.1, -2.3, 2.3, 3.1]) parts.push(box(.9, .8, 3.4, [x, 0, 2.6]), box(1.4, 1, .6, [x, .1, 4.5]));
+  for (const [x, z, s, turn] of [[7.2, 0, 1.3, .4], [8.4, 2.2, 1, 1.1], [6, 3.4, .8, .2], [8, -2, .6, .8], [4.6, 4.8, 1.1, -.5], [-.2, 2.2, .7, .9]]) {
+    parts.push(box(s * 1.4, s * .6, s, [x, -.2, z], [.1, turn, .15]));
+  }
+  for (const [x, z] of [[-5.4, -4.3], [0, -4.3], [-7.7, 1], [-2.7, 1], [2.7, 1]]) {
+    parts.push(orb(.3, [x, .65, z], '#8fe3cc', .9));
+  }
+  for (let i = 0; i < 9; i++) parts.push(orb(.13, [-7 + i * 1.7, -.3, 5.6 + Math.sin(i * 2) * .5], '#8fe3cc', .5));
+  return centred(parts);
+}
+
 // Each spans roughly 10-16 units, long axis along x, centred near the origin. Scale and place freely.
 export const deepShapes = once(() => [
   { name: 'moored-mines', geometry: mooredMines() },
@@ -253,3 +450,14 @@ export const deepShapes = once(() => [
   { name: 'wreck', geometry: wreck() },
   { name: 'bridge', geometry: sunkenBridge() },
 ]);
+
+// Depth levels 1 (shallows) to 5 (trench). Every geometry has aGlow. Sturgeon is about 27 units long.
+const DEPTH = {
+  2: () => ({ kelp: kelp(), streetcar: streetcar(), whale: deepShapes()[1].geometry }),
+  3: () => ({ jelly: jelly(), squid: squid() }),
+  4: () => ({ angler: angler(), vents: vents(), wreck: wreck(true) }),
+  5: () => ({ sturgeon: sturgeon(), arches: arches() }),
+};
+const depthCache = [];
+export const depthShapes = level => depthCache[level] ??= level === 1 ? deepShapes()
+  : Object.entries(DEPTH[level]()).map(([name, geometry]) => ({ name, geometry }));
