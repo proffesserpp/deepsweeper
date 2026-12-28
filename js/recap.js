@@ -5,8 +5,8 @@ import { FLAGS, flagImage } from './flags.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const MAX_RUNNERS = 16, MAX_PTS = 1200, MAX_BOOMS = 60;   // shortcut: caps per race, ~20 min at one point a second
-const W = 300, H = 130, X0 = 22, X1 = 270, Y0 = 8, Y1 = 118;
-const BADGE = 12, BADGE_X = 276, GAP = 13;               // badges: 12 px, 13 px apart, in a column right of the plot
+const X0 = 32, Y0 = 9;                                   // chart units are CSS px: the chart is drawn for its own width
+let uid = 0;                                             // gradient and clip ids, one set per chart drawn
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 const flagOf = id => FLAGS.find(f => f.id === id) || FLAGS[0];
@@ -19,19 +19,19 @@ function el(tag, attrs = {}, cls) {
   return node;
 }
 
-// Keeps the badges in order and at least GAP apart, inside [lo, hi].
-function spread(ys, lo, hi) {
+// Keeps the badges in order and at least `gap` apart, inside [lo, hi].
+function spread(ys, lo, hi, gap) {
   const out = ys.slice();
-  for (let i = 0; i < out.length; i++) out[i] = Math.max(out[i], i ? out[i - 1] + GAP : lo);
+  for (let i = 0; i < out.length; i++) out[i] = Math.max(out[i], i ? out[i - 1] + gap : lo);
   if (out.length && out[out.length - 1] > hi) {
     out[out.length - 1] = hi;
-    for (let i = out.length - 2; i >= 0; i--) out[i] = Math.min(out[i], out[i + 1] - GAP);
+    for (let i = out.length - 2; i >= 0; i--) out[i] = Math.min(out[i], out[i + 1] - gap);
   }
   return out;
 }
 
 export function createRecap() {
-  let n = null, lastT = -1, tMax = 0, runners = new Map();
+  let n = null, lastT = -1, tMax = 0, runners = new Map(), watch = null;
 
   function reset() { n = null; lastT = -1; tMax = 0; runners = new Map(); }
 
@@ -79,69 +79,120 @@ export function createRecap() {
     };
   }
 
-  // Time across, percent up. Lines in each flag's colour, mine thickest and on top, badges at the right.
+  // Time across, percent up. Lines in each flag's colour, mine strongest with a soft fill, badges at the right.
   function chart(container, { roster = [], me = null } = {}) {
     const byId = new Map();
     for (const m of Array.isArray(roster) ? roster : []) if (m && typeof m === 'object') byId.set(m.id, m);
     const span = Math.max(10000, tMax);
-    const X = t => X0 + (t / span) * (X1 - X0);
-    const Y = p => Y1 - (p / 100) * (Y1 - Y0);
 
     const lines = [];
     for (const [id, rec] of runners) {
       const m = byId.get(id);
       if (!m || !rec.pts.length) continue;
       const last = rec.pts[rec.pts.length - 1][1];
-      lines.push({ id, rec, name: String(m.name || 'Player'), flag: flagOf(m.flag).id, color: flagOf(m.flag).color, mine: id === me, last });
+      // copies: the recap starts over with the next race, this chart must not
+      lines.push({ rec: { pts: rec.pts.slice(), booms: rec.booms.slice(), clear: rec.clear, gone: rec.gone }, name: String(m.name || 'Player'), flag: flagOf(m.flag).id, color: flagOf(m.flag).color, mine: id === me, last });
     }
     lines.sort((a, b) => a.mine - b.mine);           // mine last, so it is drawn on top
 
     // One sentence for screen readers: who led, and how the player of this screen did.
-    const winner = lines.filter(l => l.rec.clear).sort((a, b) => a.rec.clear[0] - b.rec.clear[0])[0]
-      || [...lines].sort((a, b) => b.last - a.last)[0];
+    const first = lines.filter(l => l.rec.clear).sort((a, b) => a.rec.clear[0] - b.rec.clear[0])[0];
+    const winner = first || [...lines].sort((a, b) => b.last - a.last)[0];
     const mineLine = lines.find(l => l.mine);
     const label = !winner ? 'Race chart: no progress yet.'
       : `Race chart: ${winner.name} ${winner.rec.clear ? `cleared first at ${clock(winner.rec.clear[0])}` : `led at ${Math.round(winner.last)}%`}${mineLine ? `, and you had ${mineLine.rec.booms.length} ${mineLine.rec.booms.length === 1 ? 'boom' : 'booms'} and ended at ${Math.round(mineLine.last)}%` : ''}.`;
 
-    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'rc-chart', role: 'img', 'aria-label': label });
-    svg.append(el('line', { x1: X0, x2: X1, y1: Y(50), y2: Y(50) }, 'rc-grid'));
-    svg.append(el('line', { x1: X0, x2: X1, y1: Y1, y2: Y1 }, 'rc-axis'));
-    const tick = (x, y, anchor, text) => { const t = el('text', { x, y, 'text-anchor': anchor }, 'rc-tick'); t.textContent = text; svg.append(t); };
-    tick(X0 - 4, Y0 + 3, 'end', '100%');
-    tick(X0 - 4, Y1 + 3, 'end', '0%');
-    tick(X0, H - 2, 'start', '0:00');
-    tick(X1, H - 2, 'end', clock(span));
+    const svg = el('svg', { class: 'rc-chart', role: 'img', 'aria-label': label });
+    const id = `rc${++uid}`;
+    let drawn = 0;
 
-    // Halos first (a dark edge keeps two lines that cross tellable), then the lines.
-    const path = l => {
-      const pts = l.rec.pts.map(([t, p]) => `${X(t).toFixed(1)},${Y(p).toFixed(1)}`);
-      pts.push(`${X1},${Y(l.last).toFixed(1)}`);     // held to the right edge
-      return pts.join(' ');
-    };
-    for (const l of lines) svg.append(el('polyline', { points: path(l), 'stroke-width': l.mine ? 4.6 : 3.2 }, 'rc-halo'));
-    for (const l of lines) {
-      svg.append(el('polyline', {
-        points: path(l), stroke: l.color,
-        'stroke-width': l.mine ? 2.6 : 1.2, opacity: l.mine ? 1 : 0.85,
-        'stroke-dasharray': l.rec.gone ? '3 2' : null,
-      }, 'rc-line'));
+    function draw(width, enter) {
+      const W = Math.round(Math.min(640, Math.max(220, width || 300)));
+      const H = Math.round(Math.min(180, Math.max(132, W * 0.32)));
+      drawn = W;
+      for (const [k, v] of Object.entries({ viewBox: `0 0 ${W} ${H}`, width: W, height: H })) svg.setAttribute(k, v);
+      const size = Math.max(6, Math.min(14, Math.floor((H - 4) / Math.max(1, lines.length)) - 3));  // badge
+      const BX = W - size - 2, X1 = BX - 9, Y1 = H - 17;
+      const X = t => X0 + (t / span) * (X1 - X0);
+      const Y = p => Y1 - (p / 100) * (Y1 - Y0);
+      svg.replaceChildren();
+      svg.classList.toggle('rc-in', enter);
+
+      const tick = (x, y, anchor, text) => { const t = el('text', { x, y, 'text-anchor': anchor }, 'rc-tick'); t.textContent = text; svg.append(t); };
+      for (const p of [100, 50]) svg.append(el('line', { x1: X0, x2: X1, y1: Y(p), y2: Y(p) }, 'rc-grid'));
+      svg.append(el('line', { x1: X0, x2: X1, y1: Y1, y2: Y1 }, 'rc-axis'));
+      for (const p of [100, 50, 0]) tick(X0 - 5, Y(p) + 4, 'end', `${p}%`);
+      tick(X0, H - 2, 'start', '0:00');
+      tick(X1, H - 2, 'end', clock(span));
+
+      const defs = el('defs');
+      const clip = el('clipPath', { id: `${id}c` });
+      clip.append(el('rect', { x: X0 - 6, y: 0, width: X1 - X0 + 12, height: H }, 'rc-wipe'));
+      defs.append(clip);
+      svg.append(defs);
+      const plot = el('g', { 'clip-path': `url(#${id}c)` });
+      svg.append(plot);
+
+      const points = l => {
+        const pts = l.rec.pts.map(([t, p]) => `${X(t).toFixed(1)},${Y(p).toFixed(1)}`);
+        pts.push(`${X1},${Y(l.last).toFixed(1)}`);     // held to the right edge
+        return pts.join(' ');
+      };
+      const mineL = lines.find(l => l.mine);
+      if (mineL) {
+        const fade = el('linearGradient', { id: `${id}f`, x1: 0, y1: Y0, x2: 0, y2: Y1, gradientUnits: 'userSpaceOnUse' });
+        fade.append(el('stop', { offset: 0, 'stop-color': mineL.color, 'stop-opacity': 0.34 }), el('stop', { offset: 1, 'stop-color': mineL.color, 'stop-opacity': 0.04 }));
+        defs.append(fade);
+        plot.append(el('polygon', { points: `${X(mineL.rec.pts[0][0]).toFixed(1)},${Y1} ${points(mineL)} ${X1},${Y1}`, fill: `url(#${id}f)` }, 'rc-area'));
+      }
+      if (first) plot.append(el('line', { x1: X(first.rec.clear[0]).toFixed(1), x2: X(first.rec.clear[0]).toFixed(1), y1: Y0, y2: Y1 }, 'rc-finish'));
+
+      // A dark edge under each line keeps two that cross tellable; mine goes on top of everything.
+      for (const l of lines) {
+        plot.append(el('polyline', { points: points(l), 'stroke-width': l.mine ? 5.5 : 3.4 }, 'rc-halo'));
+        plot.append(el('polyline', {
+          points: points(l), stroke: l.color,
+          'stroke-width': l.mine ? 3 : 1.4, opacity: l.mine ? 1 : 0.85,
+          'stroke-dasharray': l.rec.gone ? '3 3' : null,
+        }, 'rc-line'));
+      }
+      // Booms: a burst on my line, a small dot on the others'. Clears: a ringed dot at the top.
+      for (const l of lines) {
+        for (const [t, p] of l.rec.booms) {
+          if (!l.mine) { plot.append(el('circle', { cx: X(t).toFixed(1), cy: Y(p).toFixed(1), r: 2.2 }, 'rc-boom rc-quiet')); continue; }
+          const star = Array.from({ length: 14 }, (_, k) => {
+            const r = k % 2 ? 2.6 : 5.6, a = (k / 14) * 2 * Math.PI - Math.PI / 2;
+            return `${(X(t) + r * Math.cos(a)).toFixed(1)},${(Y(p) + r * Math.sin(a)).toFixed(1)}`;
+          });
+          plot.append(el('polygon', { points: star.join(' ') }, 'rc-boom'));
+        }
+        if (l.rec.clear) plot.append(el('circle', { cx: X(l.rec.clear[0]).toFixed(1), cy: Y(100).toFixed(1), r: l === first ? 4.5 : 3 }, 'rc-clear'));
+      }
+
+      // Badges: sorted by height, pushed apart, with a leader back to the line's end.
+      const ends = [...lines].sort((a, b) => Y(a.last) - Y(b.last));
+      const ys = spread(ends.map(l => Y(l.last)), size / 2 + 2, H - size / 2 - 2, size + 3);
+      const badges = el('g', {}, 'rc-badges');
+      svg.append(badges);
+      ends.forEach((l, k) => {
+        const cy = ys[k], ey = Y(l.last);
+        badges.append(el('line', { x1: X1, y1: ey.toFixed(1), x2: BX, y2: cy.toFixed(1), stroke: l.color }, 'rc-lead'));
+        if (l.mine) badges.append(el('rect', { x: BX - 1.5, y: (cy - size / 2 - 1.5).toFixed(1), width: size + 3, height: size + 3, rx: size * 0.3 }, 'rc-badge-ring'));
+        badges.append(el('image', { href: flagImage(l.flag, 42), x: BX, y: (cy - size / 2).toFixed(1), width: size, height: size }));
+      });
     }
-    for (const l of lines) {
-      for (const [t, p] of l.rec.booms) svg.append(el('circle', { cx: X(t).toFixed(1), cy: Y(p).toFixed(1), r: l.mine ? 2.8 : 2.2 }, 'rc-boom'));
-      if (l.rec.clear) svg.append(el('circle', { cx: X(l.rec.clear[0]).toFixed(1), cy: Y(100).toFixed(1), r: 2.2 }, 'rc-clear'));
+
+    watch?.disconnect();
+    watch = null;
+    container.replaceChildren(svg);                // in the page first, so its width can be measured
+    draw(container.clientWidth, true);
+    if (typeof ResizeObserver === 'function') {
+      watch = new ResizeObserver(() => {
+        const w = container.clientWidth;
+        if (w && Math.abs(Math.min(640, Math.max(220, w)) - drawn) > 2) draw(w, false);
+      });
+      watch.observe(container);
     }
-
-    // Badges: sorted by height, pushed apart, with a leader back to the line's end when moved.
-    const ends = [...lines].sort((a, b) => Y(a.last) - Y(b.last));
-    const ys = spread(ends.map(l => Y(l.last)), BADGE / 2 + 1, H - BADGE / 2 - 1);
-    ends.forEach((l, k) => {
-      const cy = ys[k], ey = Y(l.last);
-      if (Math.abs(cy - ey) > 1) svg.append(el('line', { x1: X1, y1: ey.toFixed(1), x2: BADGE_X, y2: cy.toFixed(1), stroke: l.color }, 'rc-lead'));
-      if (l.mine) svg.append(el('rect', { x: BADGE_X - 1.5, y: (cy - BADGE / 2 - 1.5).toFixed(1), width: BADGE + 3, height: BADGE + 3, rx: 3 }, 'rc-badge-ring'));
-      svg.append(el('image', { href: flagImage(l.flag, 24), x: BADGE_X, y: (cy - BADGE / 2).toFixed(1), width: BADGE, height: BADGE }));
-    });
-
-    container.replaceChildren(svg);
   }
 
   return { reset, sample, chart, snapshot };
@@ -174,43 +225,50 @@ function drawCoach(board, field, i, explain) {
   const [mx, my] = pos(mid), reach = reachFrom(mid);
   const r = reach > 2 ? 3 : 2;
   const cols = Math.min(2 * r + 1, w), rows = Math.min(2 * r + 1, h);
-  const c = r === 2 ? 22 : 16;                              // 5 x 22 and 7 x 16 both fit in 112 px
+  const c = r === 2 ? 27 : 19;                              // 5 x 27 and 7 x 19: both about 134 px, digits 13 px or more
   const x0 = Math.min(Math.max(0, mx - (cols >> 1)), w - cols);
   const y0 = Math.min(Math.max(0, my - (rows >> 1)), h - rows);
   const cells = new Set(explain.cells || []), tiles = new Set(explain.tiles || []);
 
-  const svg = el('svg', { viewBox: `0 0 ${cols * c} ${rows * c}`, width: cols * c, height: rows * c, class: 'rc-board', 'aria-hidden': 'true' });
+  const svg = el('svg', { viewBox: `0 0 ${cols * c} ${rows * c}`, width: cols * c, height: rows * c, class: r === 2 ? 'rc-board' : 'rc-board rc-wide', 'aria-hidden': 'true' });
+  const marks = [];                                         // drawn last, over every tile
   for (let v = 0; v < rows; v++) for (let u = 0; u < cols; u++) {
     const t = (y0 + v) * w + x0 + u, x = u * c + 1, y = v * c + 1, s = c - 2, cx = x + s / 2, cy = y + s / 2;
     const mine = t === i, down = !!field.open[t] || mine;
-    if (down) {
-      svg.append(el('rect', { x, y, width: s, height: s, rx: 2 }, 'rc-down'));
-      svg.append(el('rect', { x, y, width: s, height: 2 }, 'rc-shade'));
-    } else {
-      svg.append(el('rect', { x, y, width: s, height: s, rx: 2 }, 'rc-up'));
-      svg.append(el('rect', { x: x + 1, y: y + 1, width: s - 2, height: 1.5 }, 'rc-lit'));
+    const safe = explain.kind === 'guess' && t === explain.tile;
+    // what the proof does not talk about steps back, so the proof is seen first
+    const tile = el('g', {}, mine || safe || t === explain.tile || cells.has(t) || tiles.has(t) ? 'rc-part' : 'rc-far');
+    svg.append(tile);
+    tile.append(el('rect', { x, y, width: s, height: s, rx: 3 }, down ? (mine ? 'rc-down rc-hit' : 'rc-down') : 'rc-up'));
+    if (down) tile.append(el('rect', { x: x + 1, y, width: s - 2, height: 2 }, 'rc-shade'));
+    else {
+      tile.append(el('path', { d: `M${x + 1} ${y + s - 2}V${y + 1}H${x + s - 2}` }, 'rc-lit'));
+      tile.append(el('path', { d: `M${x + 2} ${y + s - 1}H${x + s - 1}V${y + 2}` }, 'rc-shadow'));
       if (field.flags[t]) {
-        svg.append(el('line', { x1: cx - s * 0.14, y1: cy + s * 0.3, x2: cx - s * 0.14, y2: cy - s * 0.3 }, 'rc-pole'));
-        svg.append(el('polygon', { points: `${cx - s * 0.14},${cy - s * 0.3} ${cx + s * 0.22},${cy - s * 0.14} ${cx - s * 0.14},${cy + s * 0.02}` }, 'rc-pennant'));
+        tile.append(el('line', { x1: cx - s * 0.14, y1: cy + s * 0.3, x2: cx - s * 0.14, y2: cy - s * 0.3 }, 'rc-pole'));
+        tile.append(el('polygon', { points: `${cx - s * 0.14},${cy - s * 0.3} ${cx + s * 0.22},${cy - s * 0.14} ${cx - s * 0.14},${cy + s * 0.02}` }, 'rc-pennant'));
         if (!(mines && mines[t])) {
-          svg.append(el('line', { x1: x + 3, y1: y + 3, x2: x + s - 3, y2: y + s - 3 }, 'rc-cross'));
-          svg.append(el('line', { x1: x + s - 3, y1: y + 3, x2: x + 3, y2: y + s - 3 }, 'rc-cross'));
+          tile.append(el('line', { x1: x + 4, y1: y + 4, x2: x + s - 4, y2: y + s - 4 }, 'rc-cross'));
+          tile.append(el('line', { x1: x + s - 4, y1: y + 4, x2: x + 4, y2: y + s - 4 }, 'rc-cross'));
         }
       }
     }
     if (mine) {
       for (const [dx, dy] of [[1, 0], [0, 1], [.7, .7], [.7, -.7]]) { // horns first, so the ball sits on them
-        svg.append(el('line', { x1: cx - dx * s * 0.4, y1: cy - dy * s * 0.4, x2: cx + dx * s * 0.4, y2: cy + dy * s * 0.4 }, 'rc-spike'));
+        tile.append(el('line', { x1: cx - dx * s * 0.4, y1: cy - dy * s * 0.4, x2: cx + dx * s * 0.4, y2: cy + dy * s * 0.4 }, 'rc-spike'));
       }
-      svg.append(el('circle', { cx, cy, r: s * 0.28 }, 'rc-mine'));
+      tile.append(el('circle', { cx, cy, r: s * 0.28 }, 'rc-mine'));
+      tile.append(el('circle', { cx: cx - s * 0.09, cy: cy - s * 0.09, r: s * 0.07 }, 'rc-glint'));
+      marks.push(el('rect', { x, y, width: s, height: s, rx: 3 }, 'rc-mark rc-wreck'));
     } else if (down && nums && nums[t] > 0) {
       const text = el('text', { x: cx, y: cy }, `rc-num rc-n${nums[t]}`);
       text.textContent = String(nums[t]);
-      svg.append(text);
+      tile.append(text);
     }
-    if (cells.has(t) && down) svg.append(el('circle', { cx, cy, r: s * 0.46 }, 'rc-ring'));
-    if (tiles.has(t) && !down) svg.append(el('rect', { x: x + 3, y: y + 3, width: s - 6, height: s - 6, rx: 2 }, 'rc-dash'));
-    if (explain.kind === 'guess' && t === explain.tile) svg.append(el('rect', { x: x + 1, y: y + 1, width: s - 2, height: s - 2, rx: 2 }, 'rc-safe'));
+    if (cells.has(t) && down) marks.push(el('circle', { cx, cy, r: s * 0.47 }, 'rc-mark rc-ring'));
+    if (tiles.has(t) && !down) tile.append(el('rect', { x: x + 3, y: y + 3, width: s - 6, height: s - 6, rx: 2 }, 'rc-dash'));
+    if (safe) marks.push(el('rect', { x, y, width: s, height: s, rx: 3 }, 'rc-mark rc-safe'));
   }
+  svg.append(...marks);
   return svg;
 }

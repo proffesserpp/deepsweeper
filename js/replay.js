@@ -1,9 +1,10 @@
 // The winning run, replayed. The recorder keeps what each player opened from the Views (10 a second);
 // playRun draws it small and flat in the look of the race cards. Colours come from tokens.css.
 import { SIZES, makeBoard, unpackOpen } from './board.js';
+import { FLAGS } from './flags.js';
 
 export const MAX_RUNNERS = 16, MAX_FRAMES = 300;   // shortcut: two races at most, 16 runners, 300 opens each, the newest kept when full
-const MAX_MS = 36e5, FLASH = 320;                  // a tile that just opened flashes for FLASH ms
+const MAX_MS = 36e5, FLASH = 420, RING = 26;       // a tile that just opened glows for FLASH ms; RING ms per step of the wave
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 
 export function createRecorder() {
@@ -35,6 +36,8 @@ export function createRecorder() {
       if (!Number.isInteger(m.k) || m.k < 1 || m.k < rec.k) continue;   // a new attempt starts over, an old one never comes back
       if (m.k > rec.k) { rec.k = m.k; rec.frames = []; rec.ms = 0; }
       if (finite(m.ms) && m.ms > 0 && m.ms <= MAX_MS) rec.ms = m.ms;
+      const flag = Array.isArray(view.roster) ? view.roster.find(p => p?.id === m.id)?.flag : null;
+      if (typeof flag === 'string') rec.flag = flag;   // whose colour the replay wears
 
       const last = rec.frames[rec.frames.length - 1];
       if (go && typeof m.open === 'string' && m.open && (!last || (last.open !== m.open && r.t >= last.t))) {
@@ -52,7 +55,7 @@ export function createRecorder() {
     for (const src of [race, shown]) {
       const rec = src?.runners.get(id);
       if (rec && rec.ms > 0 && rec.frames.length) {
-        return { size: src.size, seed: src.seed, k: rec.k, ms: rec.ms, frames: rec.frames.map(f => ({ t: f.t, open: f.open })) };
+        return { size: src.size, seed: src.seed, k: rec.k, ms: rec.ms, ...(rec.flag && { flag: rec.flag }), frames: rec.frames.map(f => ({ t: f.t, open: f.open })) };
       }
     }
     return null;
@@ -80,18 +83,43 @@ export function timeline(run) {
 }
 
 const active = new WeakMap();   // canvas -> its running replay, so a second play stops the first
-const ease = p => 1 - (1 - p) ** 3;
+const ease = p => 1 - (1 - p) ** 3, unease = q => 1 - Math.cbrt(1 - q);
 
-// Draws the run on the canvas: it fills the canvas width, the height follows the board. Runs at most `seconds`
-// long (sped up when it is longer, real time when shorter). The last frame stays. still: the finished board at once.
+// When each tile lights on screen (ms of playback): tiles that opened together run outwards from their middle.
+function schedule({ board: { w, mines }, at, end }, D) {
+  const lit = new Float64Array(at.length).fill(Infinity), batches = new Map();
+  at.forEach((t, i) => {
+    if (mines[i]) return;
+    const when = Math.min(t, end);              // the run cleared, so a safe tile no frame caught opened at the end
+    if (!batches.has(when)) batches.set(when, []);
+    batches.get(when).push(i);
+  });
+  let last = 0;
+  for (const [when, tiles] of batches) {
+    const mid = f => tiles.reduce((s, i) => s + f(i), 0) / tiles.length;
+    const mx = mid(i => i % w), my = mid(i => Math.floor(i / w));
+    const far = tiles.map(i => Math.hypot(i % w - mx, Math.floor(i / w) - my)), near = Math.min(...far);
+    tiles.forEach((i, k) => {
+      lit[i] = (end > 0 ? unease(when / end) * D : 0) + (far[k] - near) * RING;
+      last = Math.max(last, lit[i]);
+    });
+  }
+  return { lit, last };
+}
+
+// Draws the run on the canvas: it fills the canvas width, the height follows the board. The opens take at most
+// `seconds` (sped up when the run is longer, real time when shorter), then the winner's flags go up on the mines.
+// The last frame stays. still: the finished board at once.
 export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
   active.get(canvas)?.stop();
   const tl = timeline(run);
   if (!tl) return { stop() {} };
-  const { board, at, end } = tl, { w, h, nums } = board;
+  const { board, end } = tl, { w, h, nums, mines } = board;
   const css = getComputedStyle(document.documentElement), token = n => css.getPropertyValue(n).trim();
-  const shut = token('--stroke'), open = token('--pressed'), flash = token('--clear'), font = token('--font-body');
+  const shut = token('--stroke'), open = token('--deep'), light = token('--text'), dark = token('--abyss'), font = token('--font-body');
+  const accent = FLAGS.find(f => f.id === run.flag)?.color ?? token('--clear');
   const digits = [1, 2, 3, 4, 5, 6, 7, 8].map(n => token(`--n${n}`));
+  canvas.style.setProperty('--rp-accent', accent);
 
   const dpr = globalThis.devicePixelRatio || 1;
   const cssW = canvas.clientWidth || 200, cell = cssW / w, cssH = cell * h;
@@ -101,35 +129,51 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
   const g = canvas.getContext('2d');
   g.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);   // drawing in tiles from here on
   g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = `700 0.62px ${font}`;
-  const showNums = cell >= 12, gap = 0.1;
+  g.font = `700 0.64px ${font}`;
+  const showNums = cell >= 12, gap = 0.06, side = 1 - 2 * gap;
 
-  // tau: ms into the run. DONE: the finished board (mines stay shut; they never open, so they are Infinity).
-  const DONE = Number.MAX_VALUE;
-  function draw(tau) {
-    g.clearRect(0, 0, w, h);
+  const D = Math.min(seconds * 1000, end);
+  const { lit, last } = schedule(tl, D);
+  const raise = i => last + FLASH * 0.4 + (i % w + Math.floor(i / w)) * 14;   // the flags, from the upper left
+  const total = last + FLASH + (w + h) * 14;
+
+  const fill = (x, y, color, alpha = 1, sw = side, sh = side) => {
+    g.globalAlpha = alpha; g.fillStyle = color; g.fillRect(x, y, sw, sh); g.globalAlpha = 1;
+  };
+  function draw(now) {
+    g.fillStyle = dark;
+    g.fillRect(0, 0, w, h);
     for (let i = 0; i < w * h; i++) {
-      const x = i % w, y = (i - x) / w;
-      g.fillStyle = shut;
-      g.fillRect(x + gap, y + gap, 1 - 2 * gap, 1 - 2 * gap);
-      if (!(at[i] <= tau)) continue;
-      g.fillStyle = open;
-      g.fillRect(x + gap, y + gap, 1 - 2 * gap, 1 - 2 * gap);
-      const age = tau - at[i];
-      if (age < FLASH) {
-        g.globalAlpha = 0.9 * (1 - age / FLASH);
-        g.fillStyle = flash;
-        g.fillRect(x + gap, y + gap, 1 - 2 * gap, 1 - 2 * gap);
-        g.globalAlpha = 1;
+      const col = i % w, x = col + gap, y = (i - col) / w + gap;
+      if (lit[i] <= now) {
+        const glow = Math.max(0, 1 - (now - lit[i]) / FLASH);
+        fill(x, y, open);
+        fill(x, y, accent, 0.13 + 0.77 * glow * glow);
+        if (glow > 0.5) fill(x, y, light, (glow - 0.5) * 0.8);
+        if (showNums && nums[i] > 0) {
+          g.fillStyle = glow > 0.35 ? dark : digits[nums[i] - 1];
+          g.fillText(String(nums[i]), col + 0.5, (i - col) / w + 0.54);
+        }
+        continue;
       }
-      if (showNums && nums[i] > 0) {
-        g.fillStyle = digits[nums[i] - 1];
-        g.fillText(String(nums[i]), x + 0.5, y + 0.54);
+      fill(x, y, shut);                               // stone, lit from the upper left
+      fill(x, y, light, 0.2, side, 0.1);
+      fill(x, y, light, 0.1, 0.1, side);
+      fill(x, y + side - 0.12, dark, 0.45, side, 0.12);
+      const up = mines[i] ? Math.min(1, Math.max(0, (now - raise(i)) / 200)) : 0;
+      if (up > 0) {
+        const cx = col + 0.5, cy = (i - col) / w + 0.5 + (1 - ease(up)) * 0.25;
+        g.globalAlpha = up;
+        g.fillStyle = light;
+        g.fillRect(cx - 0.2, cy - 0.28, 0.09, 0.58);
+        g.fillStyle = accent;
+        g.beginPath(); g.moveTo(cx - 0.11, cy - 0.3); g.lineTo(cx + 0.3, cy - 0.12); g.lineTo(cx - 0.11, cy + 0.07); g.fill();
+        g.globalAlpha = 1;
       }
     }
   }
 
-  const D = Math.min(seconds * 1000, end);
+  const DONE = 1e12;                               // finite: a mine's time is Infinity and must stay after it
   if (still || !(D > 0)) { draw(DONE); return { stop() {} }; }
 
   let raf = 0;
@@ -140,9 +184,9 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
     if (active.get(canvas)?.stop === stop) active.delete(canvas);
   };
   const frame = now => {
-    const p = Math.min(1, Math.max(0, (now - t0) / D));
-    if (p < 1) { draw(ease(p) * end); raf = requestAnimationFrame(frame); }
-    else { draw(DONE); active.delete(canvas); }   // the end: the finished board, no flash
+    const t = Math.max(0, now - t0);
+    if (t < total) { draw(t); raf = requestAnimationFrame(frame); }
+    else { draw(DONE); active.delete(canvas); }   // the end: the finished board, settled
   };
   draw(0);
   raf = requestAnimationFrame(frame);

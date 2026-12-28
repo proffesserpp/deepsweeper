@@ -3,7 +3,7 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { SIZES } from './board.js';
 import { tileGeometry, ledgeGeometry, mineGeometry, poleGeometry, clothGeometry, depthShapes, rareShape } from './models.js';
-import { drawFlag } from './flags.js';
+import { FLAGS, drawFlag } from './flags.js';
 
 const MAX = Math.max(...Object.values(SIZES).map(s => s.w * s.h)), SIDE = 32; // SIDE: height map, board plus a border
 const BASE = 1.7;                                               // how far the columns under the tiles reach down
@@ -46,6 +46,17 @@ const CROSS = 9, RARE = [null,
   { size: 21, sway: [-.03, .25, 1.6], lit: 5 }, { size: 17, sway: [-.06, .5, 1.5], beat: 1.7, lit: 5 }, { size: 24, sway: [-.025, .2, 1], lit: 7 },
   { size: 19, sway: [-.02, .5, 1.8], lit: 7 }, { size: 36, sway: [-.04, .22, 1.3], lit: 7 },
 ];
+// One camera for the whole game: every screen is a place around the board, and the way between two places is always swum. 'race' is the view the
+// player plays in, all zeros. tilt and turn: how we lean over the board, low: how far down the screen it lies, close: how near, wide: how strong the perspective, veil: how much of what is
+// far dissolves in the water, from and to: where that begins and ends (1 = as far as the middle of the board), dark: calm around the middle, air: snow and light on our side of the board, light: how much day falls in from above, however deep it is.
+const POSES = {
+  race: { tilt: 0, turn: 0, low: 0, close: 0, wide: 0, veil: 0, from: 1, to: 1.6, dark: 0, air: 0, light: 0 },
+  menu: { tilt: .36, turn: -.07, low: 0, close: .12, wide: .4, veil: 1, from: 1, to: 1.45, dark: 0, air: 1, light: 0 },
+  lobby: { tilt: .22, turn: .04, low: 0, close: .03, wide: .3, veil: .9, from: 1, to: 1.5, dark: 0, air: .7, light: 0 },
+  over: { tilt: 0, turn: 0, low: 0, close: 0, wide: 0, veil: 0, from: 1, to: 1.6, dark: .62, air: 0, light: 0 },
+  podium: { tilt: .4, turn: .06, low: .08, close: -.34, wide: .3, veil: .8, from: .5, to: 1.3, dark: .3, air: 1, light: .7 },
+};
+const PACE = 15, BLAST = 27, BUBBLES = 10;                        // tiles per second: the light of a clear, the pressure of a boom
 const FRAME = 1 / 60, FAST = 1 / 80;                              // seconds: about 60 pictures a second, on screens quicker than 80 Hz
 const LAMPS = 7, STIRS = 3;                                      // must match the shaders
 
@@ -53,27 +64,32 @@ const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const lerp = (a, b, k) => a + (b - a) * k;
 const out3 = k => 1 - (1 - k) ** 3;
 const smooth = k => k * k * (3 - 2 * k);
+const sink = k => { const f = clamp((k - .2) / .8, 0, 1); return .12 * Math.sin(Math.min(k * 5, 1) * 1.57) * (1 - f) + f * f * (1.9 - .9 * f); }; // gives a little, then goes down
+const dip = (t, at) => Math.max(0, 1 - Math.abs(t - at) / .09);
 const back = k => 1 + 1.9 * (k - 1) ** 3 + .9 * (k - 1) ** 2;   // a small overshoot
 const chance = (i, k) => { const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); }; // per tile, stable
 
+const DOWN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2), turnQ = new THREE.Quaternion(), euler = new THREE.Euler();
 const m4 = new THREE.Matrix4(), quat = new THREE.Quaternion(), axis = new THREE.Vector3(), va = new THREE.Vector3(), vb = new THREE.Vector3();
 
 // ---------- shaders ----------
-const NOISE = 'float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }';
+const SUN = new THREE.Vector3(-.42, 1, -.55).normalize(), LEE = `vec2(${[SUN.x, SUN.z].map(v => (v / Math.hypot(SUN.x, SUN.z)).toFixed(5))})`; // the way the light comes from: the upper left
+const NOISE = 'float hash(vec2 p) { return fract(52.9829 * fract(dot(p, vec2(.06711, .00584)))); }';
 // daylight folded by the waves far above
-const WEB = `float web(vec2 p, float t) {
-  for (int i = 0; i < 3; i++) p += .8 * sin(p.yx * 1.45 + vec2(t * .05, -t * .04) + float(i) * 1.9);
-  return pow(1. - abs(sin(p.x + p.y * .6)), 4.);
-}`;
+const WEB = `uniform sampler2D uGrain;
+float web(vec2 p, float t) { return texture2D(uGrain, p + .04 * sin(p.yx * 9. + t * vec2(.17, -.13)) + t * vec2(.0024, .0015)).r; }`;
 // rings of light that run out through the water from the last tiles opened
 const STIR = `uniform vec4 uStir[3];
 float stir(vec2 p) { float s = 0.; for (int i = 0; i < 3; i++) if (uStir[i].w > 0.) { float r = length(p - uStir[i].xy) - uStir[i].z; s += uStir[i].w * exp(-r * r * .3); } return s; }`;
 const DITHER = 'gl_FragColor.rgb += (hash(gl_FragCoord.xy) - .5) / 200.;'; // dark ramps band without it
 
 const SOLID_VERT = `
-attribute float aFade; uniform float uT;
+attribute float aFade; uniform float uT; uniform vec3 uVeil;
 #ifdef SEA
   attribute float aGlow; uniform vec3 uSway; varying float vGlow;
+#endif
+#ifdef BOARD
+  flat varying vec4 vOwn; varying vec2 vAt; varying vec3 vHalf;
 #endif
 varying vec3 vP, vN, vC; varying vec2 vUv2; varying float vFade;
 void main() {
@@ -81,6 +97,9 @@ void main() {
   vec3 p = position;
   #ifdef CLOTH
     vUv2 = uv; p.y += sin(uv.x * 5. - uT * 3.2 + instanceMatrix[3].x * 2.) * .035 * uv.x;
+  #endif
+  #ifdef BOARD
+    vAt = p.xz; vOwn = fract(sin(float(gl_InstanceID) * vec4(12.9898, 78.233, 37.719, 93.989)) * 4375.85); // no two stones alike
   #endif
   #ifdef SEA
     vGlow = aGlow; p.z += max(p.x * uSway.x, 0.) * sin(p.x * uSway.y + uT * uSway.z);
@@ -96,14 +115,21 @@ void main() {
   #endif
   vec4 w = m * vec4(p, 1.);
   vP = w.xyz; vN = mat3(m) * normal;
-  gl_Position = projectionMatrix * viewMatrix * w;
+  #ifdef BOARD
+    vHalf = normalize(vec3(${SUN.toArray()}) + normalize(cameraPosition - vP));
+  #endif
+  vec4 seen = viewMatrix * w; vFade = max(vFade, uVeil.x * smoothstep(uVeil.y, uVeil.z, -seen.z));
+  gl_Position = projectionMatrix * seen;
 }`;
 const SOLID_FRAG = `
-uniform sampler2D uTops, uMap; uniform vec2 uGrid; uniform vec3 uSun, uWater, uGlint, uEdge, uMine, uClear; uniform vec4 uBoom, uWave, uHeart;
-uniform vec3 uDay, uGlow, uLamp; uniform float uMurk, uFly, uT, uAlive, uFlow, uSky, uAway, uShine, uRim, uRich; uniform vec3 uRare; uniform vec2 uReach;
+uniform sampler2D uTops, uMap; uniform vec2 uGrid; uniform vec3 uSun, uWater, uGlint, uEdge, uMine, uWaveC; uniform vec4 uBoom, uWave, uHeart;
+uniform vec3 uDay, uGlow, uLamp; uniform vec2 uWaveK; uniform float uMurk, uFly, uT, uAlive, uFlow, uSky, uAway, uShine, uRim, uRich; uniform vec3 uRare; uniform vec2 uReach;
 varying vec3 vP, vN, vC; varying vec2 vUv2; varying float vFade;
 #ifdef SEA
   varying float vGlow;
+#endif
+#ifdef BOARD
+  flat varying vec4 vOwn; varying vec2 vAt; varying vec3 vHalf;
 #endif
 ${NOISE}
 ${WEB}
@@ -119,10 +145,19 @@ void main() {
   #ifdef SEA
     c *= (.4 + .6 * uSky) * (1. - min(vGlow * 4., .85));
   #endif
-  float lit = max(dot(N, uSun), 0.), shadow = 0., close = 0., glint = 0.;
+  float shadow = 0., close = 0., glint = 0., high = 1., wet = 0.;
   #ifdef BOARD
-    c *= uDay;
+    // stone: grain and small tilts of its own, but only up in the light. What lies open is smooth, dark and further down.
+    high = max(smoothstep(-.3, -.1, vP.y), uFly) * (1. - wall);
+    vec4 stone = texture2D(uGrain, vAt * .4 + vOwn.xy);
+    N = normalize(N + vec3(stone.y - .5, 0., stone.z - .5) * (.1 + .32 * high) + vec3(vOwn.z - .5, 0., vOwn.w - .5) * .05 * high);
+    c *= uDay * (1. + high * (.02 + (stone.a - .5) * .22 + dot(vAt, ${LEE}) * .36)) * mix(.72, 1., max(high, wall));
+  #endif
+  float lit = max(dot(N, uSun), 0.);
+  #ifdef BOARD
+    wet = max(dot(N, vHalf), 0.); wet *= wet; wet *= wet; wet *= wet; wet *= wet; wet *= wet; wet *= wet;
     // the board is a height map, so shade and shadow need no shadow pass: look two cells toward the light
+    if (vP.y < -.02 || wall > 0.) { // most of the board is closed tops, with nothing above them
     vec2 g = vP.xz + N.xz * .09 + uGrid * .5 + 1., id = floor(g), f = g - id;
     vec2 dir = uSun.xz / uSun.y, s = sign(dir), t = mix(f, 1. - f, step(0., dir)) / abs(dir);
     float over = max(top(id + (t.x < t.y ? vec2(s.x, 0.) : vec2(0., s.y))) - min(t.x, t.y), top(id + s) - max(t.x, t.y)) - vP.y;
@@ -130,19 +165,22 @@ void main() {
     vec4 h = vec4(top(id - vec2(1., 0.)), top(id + vec2(1., 0.)), top(id - vec2(0., 1.)), top(id + vec2(0., 1.))) - vP.y;
     vec4 e = vec4(f.x, 1. - f.x, f.y, 1. - f.y);
     close = min(dot(clamp(h, 0., 1.) * exp(-e * e * 16.), vec4(.55)), .7) * (1. - wall);
-    close = max(close, wall * .55 * exp(-max(vP.y - top(id), 0.) * 4.)) * (1. - uFly);
-    if (uRich > 0.) glint = uRich * web(vP.xz * .16 + 7., uT * 2.2) * lit * (1. - shadow) * (1. + .5 * clamp(vP.y, -1., 0.)); // less of it on the ledges, where the digits are
+    if (wall > 0.) close = max(close, wall * .55 * exp(-max(vP.y - top(id), 0.) * 4.));
+    close *= 1. - uFly;
+    }
+    if (uRich > 0.) glint = uRich * web(vP.xz * .052, uT * 2.) * lit * (1. - shadow) * (.2 + .8 * high); // little of it on the ledges, where the digits are
   #endif
   vec3 col = c * (.42 + wall * 3.4 + .78 * lit * (1. - shadow)) * (1. - close);
-  col += uGlint * glint * .24 * (.3 + .7 * uSky);
+  col += uGlint * glint * (.3 + 1.2 * wet) * (.25 + .75 * uSky);
   #ifndef CLOTH
-    float tilt = dot(N.xz, normalize(uSun.xz)) * N.y;
-    col = col * (1. + min(tilt, 0.) * .5) + uEdge * smoothstep(.04, .4, tilt) * .6 * (1. - shadow);
+    float tilt = dot(normalize(vN).xz, ${LEE}) * N.y;
+    col = col * (1. + min(tilt, 0.) * .8) + uEdge * (smoothstep(.04, .4, tilt) * .6 * (.35 + .65 * high) + wet * high * .5) * (1. - shadow);
+    #ifdef BOARD
+      col += uGlow * max(-tilt, 0.) * uAlive * .06; // where no day comes down, the living water lights the stones from below
+    #endif
   #endif
-  vec3 b = uBoom.xyz - vP; float d2 = dot(b, b);
-  col += uMine * uBoom.w * (.25 + .75 * max(dot(N, b) / sqrt(d2 + .01), 0.)) / (1. + d2 * .22);
-  float w = length(vP.xz - uWave.xy) - uWave.z;
-  col += uClear * uWave.w * exp(-w * w * .5) * N.y * .5 * step(-3., vP.y);
+  if (uBoom.w > 0.) { vec3 b = uBoom.xyz - vP; float d2 = dot(b, b); col += uMine * uBoom.w * (.25 + .75 * max(dot(N, b) / sqrt(d2 + .01), 0.)) / (1. + d2 * .22); }
+  if (uWave.w > 0.) { float w = length(vP.xz - uWave.xy) - uWave.z; col += uWaveC * uWave.w * exp(-w * w * uWaveK.x) * mix(uWaveK.y, 1., high) * N.y * .5 * step(-3., vP.y); }
   col = mix(col, uWater, max(1. - exp(min(vP.y, 0.) * uMurk * (1. + wall * 2.2)), vFade));
   float a = 1.;
   #ifdef BOARD
@@ -166,10 +204,11 @@ void main() {
 }`;
 
 const DIGIT_VERT = `
-attribute vec2 aInk; varying vec2 vQ; varying vec3 vC; varying float vA;
+uniform vec3 uVeil; attribute vec2 aInk; varying vec2 vQ; varying vec3 vC; varying float vA;
 void main() {
-  vQ = vec2((uv.x + aInk.x) / 8., uv.y); vC = instanceColor; vA = aInk.y;
-  gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(position, 1.);
+  vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.), seen = viewMatrix * w;
+  vQ = vec2((uv.x + aInk.x) / 8., uv.y); vC = instanceColor; vA = aInk.y * smoothstep(-4., -1.3, w.y) * (1. - uVeil.x * smoothstep(uVeil.y, uVeil.z, -seen.z));
+  gl_Position = projectionMatrix * seen;
 }`;
 const DIGIT_FRAG = `
 uniform sampler2D uMap; varying vec2 vQ; varying vec3 vC; varying float vA;
@@ -182,7 +221,7 @@ void main() {
 
 const WATER_VERT = 'varying vec2 vP; void main() { vec4 w = modelMatrix * vec4(position, 1.); vP = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }';
 const WATER_FRAG = `
-uniform float uT, uDrift, uSky, uMist, uFlow, uRush, uFall, uRich; uniform vec2 uSpan, uUnder; uniform vec3 uWater, uAbyss, uGlint, uGlow, uLampC[7]; uniform vec4 uLamps[7]; varying vec2 vP;
+uniform float uT, uDrift, uSky, uMist, uFlow, uRush, uFall, uRich; uniform vec2 uSpan, uUnder; uniform vec3 uWater, uAbyss, uGlint, uGlow, uWaveC, uLampC[7]; uniform vec4 uWave, uLamps[7]; uniform vec2 uWaveK; varying vec2 vP;
 ${NOISE}
 ${WEB}
 ${STIR}
@@ -190,8 +229,10 @@ void main() {
   vec2 v = vP / uSpan;
   float pool = exp(-dot(v + vec2(.35, .45), v + vec2(.35, .45)) * .9);
   vec3 c = mix(uAbyss, uWater, .35 + .65 * pool * uSky);
-  float waves = uRich > 0. ? uRich * web(vP * .055, uDrift) : 0.;
-  c += uGlint * (waves * .2 * (1. + uFlow) + .05) * (.25 + pool) * uSky;
+  float waves = uRich > 0. ? uRich * web(vP * .021, uDrift) : 0.;
+  c += uGlint * (waves * .2 * (1. + uFlow) + .05) * (.2 + pool) * uSky;
+  c *= 1. - min(dot(v, v) * (.055 + .015 * sin(uT * .21)), .5); // the edges are darker, and that breathes
+  if (uWave.w > 0.) { float w = length(vP * .6 - uWave.xy) - uWave.z; c += uWaveC * uWave.w * exp(-w * w * uWaveK.x * .5) * .1; }
   #ifdef LIVING
   float fog = uRich > 0. ? uRich * sin(vP.x * .1 + sin(vP.y * .09 + uDrift * .06) * 1.7) * sin(vP.y * .11 + sin(vP.x * .07 - uDrift * .05) * 1.9) : 0.;
   c += uGlow * uMist * (.25 + smoothstep(-.3, 1., fog)) * (1. + uFlow * .8);
@@ -200,7 +241,7 @@ void main() {
   // falling: layers of water open up from the point right below the eye
   if (uRush * uRich > .001) for (int i = 0; i < 3; i++) {
     float f = fract(uFall * .8 + float(i) / 3.);
-    c += (uGlint * .13 + uGlow * .035) * web((vP - uUnder) * .5 * exp2(-f * 4.) + float(i) * 7., uT) * sin(f * 3.1416) * uRush * uRich;
+    c += (uGlint * .085 + uGlow * .02) * web((vP - uUnder) * .16 * exp2(-f * 4.) + float(i) * .3, uT) * sin(f * 3.1416) * uRush * uRich;
   }
   #endif
   gl_FragColor = vec4(c, 1.);
@@ -210,16 +251,16 @@ void main() {
 
 // While falling every flake becomes a streak along its path on screen and passes the board towards the eye.
 const SNOW_VERT = `
-uniform float uT, uDrift, uPx, uEye, uAlive, uFlow, uRush, uFall; uniform vec2 uSpan, uHalf; attribute vec4 aSeed; varying vec3 vK; varying vec2 vDir;
+uniform float uAir, uParty, uT, uDrift, uPx, uEye, uAlive, uFlow, uRush, uFall; uniform vec2 uSpan, uHalf; attribute vec4 aSeed; varying vec3 vK; varying vec2 vDir;
 ${STIR}
 void main() {
-  float high = -2. + uRush * uEye * .42, y = high - (high + 28.) * fract(aSeed.y - uDrift * (.004 + .006 * aSeed.w) - uFall * (.5 + .5 * aSeed.w));
+  float high = -2. + max(max(uRush, uAir), uParty * .5) * uEye * .42, y = high - (high + 28.) * fract(aSeed.y - uDrift * (.004 + .006 * aSeed.w) - uFall * (.5 + .5 * aSeed.w));
   vec2 p = fract(aSeed.xz + uDrift * vec2(.0022, -.0013) * (aSeed.w - .3)) * 2. - 1.;
   p = p * uSpan * 1.25 + vec2(sin(uT * .3 + aSeed.w * 40.), cos(uT * .23 + aSeed.x * 40.)) * .35;
   vec4 mv = viewMatrix * vec4(p.x, y, p.y, 1.), back = mv; back.z -= uRush * (3. + 9. * aSeed.w);
   gl_Position = projectionMatrix * mv; back = projectionMatrix * back;
   vec2 d = (gl_Position.xy / gl_Position.w - back.xy / back.w) * uHalf;
-  float live = step(fract(aSeed.x * 7.13 + aSeed.w * 3.71), uAlive), woke = min(stir(p), 1.);
+  float live = step(fract(aSeed.x * 7.13 + aSeed.w * 3.71), max(uAlive, uParty * .8)), woke = min(stir(p), 1.);
   float size = max(uPx * (.05 + .09 * aSeed.w * aSeed.w) * uEye / -mv.z, 1.5) * + uPx * live * (.12 + .2 * pow(aSeed.w, 6.)) * uEye / -mv.z + uPx * woke * .12, len = min(length(d), 7. * uPx);
   size *= 1. - .6 * uRush; gl_PointSize = size + len; vDir = len > .1 ? normalize(d) : vec2(1., 0.);
   gl_Position.xy -= vDir * len * .5 / uHalf * gl_Position.w;
@@ -227,11 +268,31 @@ void main() {
   vK = vec3(smoothstep(-28., -20., y) * smoothstep(high, high - 3., y) * mix(.25 + .6 * aSeed.w, twinkle * (.75 + uFlow * .5) + woke, max(live, woke * .8)), max(live, woke), len / (size + len));
 }`;
 const SNOW_FRAG = `
-uniform vec3 uColor, uGlow; varying vec3 vK; varying vec2 vDir;
+uniform vec3 uColor, uGlow, uPartyC; uniform float uParty; varying vec3 vK; varying vec2 vDir;
 void main() {
   vec2 q = gl_PointCoord * 2. - 1.; q.y = -q.y;
   float along = dot(q, vDir), r = length(vec2(max(abs(along) - vK.z, 0.), q.x * vDir.y - q.y * vDir.x)) / (1. - vK.z), soft = max(1. - r, 0.), tail = mix(1., .5 + .5 * along, vK.z);
-  gl_FragColor = vec4(mix(uColor, uGlow, vK.y), min(vK.x * tail * tail * mix(smoothstep(1., .35, r), soft * soft * .6 + smoothstep(.36, .16, r) * .8, vK.y), 1.));
+  gl_FragColor = vec4(mix(uColor, mix(uGlow, uPartyC, uParty * .8), vK.y), min(vK.x * tail * tail * mix(smoothstep(1., .35, r), soft * soft * .6 + smoothstep(.36, .16, r) * .8, vK.y), 1.));
+  #include <colorspace_fragment>
+}`;
+
+// Shafts of daylight: long soft blades that hang from the surface along the light and sway. position: across -1..1 and along 0..1; aAt: where, how wide, which one
+const SHAFT_VERT = `
+uniform float uT, uAir, uEye; uniform vec2 uSpan; uniform vec3 uSun; attribute vec4 aAt; varying vec3 vK;
+void main() {
+  float s = aAt.w * 6.283, tall = mix(-3., uEye * .5, uAir);
+  vec3 down = normalize(-uSun + vec3(sin(uT * .17 + s), 0., cos(uT * .13 + s * 2.)) * .05);
+  vec3 p = vec3(aAt.x * uSpan.x, tall, (aAt.y - uAir * 1.7) * uSpan.y) + down * position.y * (tall + 34.) * 1.2;
+  p.xz += down.xz / down.y * (tall + 3.); // whatever its length, it goes through the same place in the board
+  p += normalize(cross(down, cameraPosition - p)) * position.x * aAt.z * (1. + position.y + uAir);
+  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.);
+  float y = position.y; vK = vec3(position.x, y, (.55 + .45 * sin(uT * .29 + s * 3.)) * (.7 + .3 * sin(uT * .67 + s)));
+}`;
+const SHAFT_FRAG = `
+uniform vec3 uGlint; uniform float uShafts; varying vec3 vK;
+void main() {
+  float a = 1. - vK.x * vK.x;
+  gl_FragColor = vec4(uGlint, a * a * smoothstep(0., .3, vK.y) * smoothstep(1., .45, vK.y) * vK.z * uShafts);
   #include <colorspace_fragment>
 }`;
 
@@ -252,12 +313,12 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
-// flat pooled marks: 0 disc, 1 ring, 2 rounded square outline with a dark casing (the keyboard cursor)
+// flat pooled marks: 0 disc, 1 ring, 2 rounded square outline with a dark casing (the keyboard cursor), 3 soft cloud, 4 bubble
 const MARK_VERT = `
 attribute vec4 iA, iB; attribute vec3 iC; varying vec2 vQ; varying vec3 vC, vK;
 void main() {
   vQ = position.xy; vC = iC; vK = vec3(iA.w, iB.yz);
-  gl_Position = projectionMatrix * viewMatrix * vec4(iA.x + position.x * iB.x, iA.y, iA.z - position.y * iB.x, 1.);
+  gl_Position = projectionMatrix * viewMatrix * vec4(iA.x + position.x * iB.x, iA.y, iA.z - position.y * iB.x * iB.w, 1.);
 }`;
 const MARK_FRAG = `
 uniform vec3 uAbyss; varying vec2 vQ; varying vec3 vC, vK;
@@ -265,6 +326,8 @@ void main() {
   float r = length(vQ), w = fwidth(r) + .001, a; vec3 c = vC;
   if (vK.x < .5) a = 1. - smoothstep(vK.y, 1., r);
   else if (vK.x < 1.5) a = smoothstep(vK.y - w, vK.y, r) * (1. - smoothstep(1. - w, 1., r));
+  else if (vK.x > 3.5) a = (1. - smoothstep(1. - w, 1., r)) * (.12 + .6 * smoothstep(.6, .95, r)) + .9 * (1. - smoothstep(.12, .26, length(vQ - vec2(-.38, .42))));
+  else if (vK.x > 2.5) { a = max(1. - r * r, 0.); a = min(a * a * (1. + vK.y), 1.); }
   else {
     vec2 q = abs(vQ) - .62; float d = length(max(q, 0.)) + min(max(q.x, q.y), 0.) - .2, o = fwidth(d);
     float line = abs(d) - vK.y;
@@ -287,14 +350,46 @@ function markSheet(max, uniforms) {
   let n = 0;
   return {
     mesh,
-    push(kind, x, y, z, size, inner, alpha, c) {
+    push(kind, x, y, z, size, inner, alpha, c, flat = 1) {
       if (n >= max || alpha <= 0) return;
       const o = n++ * F;
-      data[o] = x; data[o + 1] = y; data[o + 2] = z; data[o + 3] = kind; data[o + 4] = size; data[o + 5] = inner; data[o + 6] = alpha;
+      data[o] = x; data[o + 1] = y; data[o + 2] = z; data[o + 3] = kind; data[o + 4] = size; data[o + 5] = inner; data[o + 6] = alpha; data[o + 7] = flat;
       data[o + 8] = c.r; data[o + 9] = c.g; data[o + 10] = c.b;
     },
     flush() { geo.instanceCount = n; buf.needsUpdate = n > 0; mesh.visible = n > 0; n = 0; },
   };
+}
+
+// One small picture that repeats without a seam, made here once: r caustics, g and b the slope of worn stone, a its tone.
+// The caustics are real ones: rays of light bent by a rippled surface and counted where they land.
+function bakeGrain(N = 256) {
+  const px = new Uint8Array(N * N * 4), light = new Float32Array(N * N), high = new Float32Array(N * N), R = N * 2, at = (x, y) => (y & N - 1) * N + (x & N - 1);
+  const waves = [[1, 2, 1], [-2, 1, .9], [3, 1, .62], [-1, 3, .6], [2, -4, .42], [5, 2, .32], [-4, -5, .24], [6, -5, .16]].map(([x, y, a], n) => ({ x, y, bend: Float32Array.from({ length: R }, (_, i) => Math.cos(i / R * 6.2832 + n * 2.4) * a * N * .0095) }));
+  for (let y = 0; y < R; y++) for (let x = 0; x < R; x++) {
+    let u = x / 2, v = y / 2;
+    for (const w of waves) { const b = w.bend[(w.x * x + w.y * y) & R - 1]; u += b * w.x; v += b * w.y; }
+    const i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j;
+    light[at(i, j)] += (1 - a) * (1 - b); light[at(i + 1, j)] += a * (1 - b); light[at(i, j + 1)] += (1 - a) * b; light[at(i + 1, j + 1)] += a * b;
+  }
+  const bent = Float32Array.from({ length: N }, (_, i) => 5 * Math.sin(i / N * 6.2832 * 3) + 3 * Math.sin(i / N * 6.2832 * 7 + 1));
+  for (const [cells, amp, salt] of [[8, .6, 1], [16, .42, 2], [32, .26, 3], [64, .1, 4], [128, .03, 5]]) {
+    const grid = Float32Array.from({ length: cells * cells }, (_, i) => chance(i, salt)), node = (x, y) => grid[(y & cells - 1) * cells + (x & cells - 1)], step = N / cells;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const p = (x + bent[y] + bent[x + y & N - 1]) / step, q = (y + bent[x] - bent[x - y & N - 1]) / step, i = Math.floor(p), j = Math.floor(q), a = smooth(p - i), b = smooth(q - j); // bent, or the grid shows
+      const v = lerp(lerp(node(i, j), node(i + 1, j), a), lerp(node(i, j + 1), node(i + 1, j + 1), a), b);
+      high[y * N + x] += amp * (cells === 32 ? -(Math.max(0, v - .72) * 5) : v); // the middle size are pits, not bumps
+    }
+  }
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const i = y * N + x, o = i * 4, blur = (light[i] * 2 + light[at(x + 1, y)] + light[at(x - 1, y)] + light[at(x, y + 1)] + light[at(x, y - 1)]) / 6;
+    px[o] = 255 * clamp((blur - 2.2) / 14, 0, 1) ** .8;
+    px[o + 1] = 127.5 + 127 * clamp((high[at(x + 1, y)] - high[at(x - 1, y)]) * 2.6, -1, 1);
+    px[o + 2] = 127.5 + 127 * clamp((high[at(x, y + 1)] - high[at(x, y - 1)]) * 2.6, -1, 1);
+    px[o + 3] = 255 * clamp(high[i] / .95, 0, 1);
+  }
+  const tex = new THREE.DataTexture(px, N, N, THREE.RGBAFormat); tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearMipmapNearestFilter; tex.generateMipmaps = true; tex.needsUpdate = true;
+  return tex;
 }
 
 function paintDigits(canvas) {
@@ -320,7 +415,6 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   // relative to the board, so every size gets the same view: eye height, how far it sits below the middle
   const look = scene.userData = { height: 2.6, lean: .21 };
   scene.add(camera);
-  camera.rotation.set(-Math.PI / 2, 0, 0);
 
   const css = getComputedStyle(document.documentElement), probe = document.createElement('canvas').getContext('2d');
   const token = name => {
@@ -328,16 +422,17 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     return new THREE.Color(probe.fillStyle);
   };
   const INK = [null, 1, 2, 3, 4, 5, 6, 7, 8].map(n => n && token('--n' + n));
-  const C = { mine: token('--mine'), clear: token('--clear'), text: token('--text'), chip: token('--stroke') };
+  const C = { shock: token('--mine').lerp(token('--text'), .55), silt: new THREE.Color('#4d5a5c'), mine: token('--mine'), clear: token('--clear'), text: token('--text'), chip: token('--stroke') };
 
   // ---------- shared uniforms: one object each, so every material follows ----------
   const tops = new Float32Array(SIDE * SIDE).fill(-20);
   const topsTex = new THREE.DataTexture(tops, SIDE, SIDE, THREE.RedFormat, THREE.FloatType); topsTex.needsUpdate = true;
   const U = {
-    uT: { value: 0 }, uTops: { value: topsTex }, uGrid: { value: new THREE.Vector2(1, 1) }, uSun: { value: new THREE.Vector3(-.42, 1, -.55).normalize() },
-    uMine: { value: C.mine }, uClear: { value: C.clear },
+    uT: { value: 0 }, uTops: { value: topsTex }, uGrain: { value: bakeGrain() }, uGrid: { value: new THREE.Vector2(1, 1) }, uSun: { value: SUN.clone() },
+    uMine: { value: C.mine }, uWaveC: { value: C.clear.clone() }, uWaveK: { value: new THREE.Vector2(.5, 1) },
     uBoom: { value: new THREE.Vector4(0, 0, 0, 0) }, uWave: { value: new THREE.Vector4(0, 0, 0, 0) }, uFly: { value: 0 }, uSpan: { value: new THREE.Vector2(10, 10) },
     uPx: { value: 30 }, uEye: { value: 40 }, uDrift: { value: 0 }, uFlow: { value: 0 }, uRush: { value: 0 }, uFall: { value: 0 }, uUnder: { value: new THREE.Vector2() }, uAway: { value: 0 }, uRich: { value: 1 }, uRare: { value: new THREE.Vector3() }, uReach: { value: new THREE.Vector2() },
+    uVeil: { value: new THREE.Vector3(0, 1, 2) }, uAir: { value: 0 }, uParty: { value: 0 }, uShafts: { value: 0 },
     uStir: { value: Array.from({ length: STIRS }, () => new THREE.Vector4()) },
     uLamps: { value: Array.from({ length: LAMPS }, () => new THREE.Vector4()) }, uLampC: { value: Array.from({ length: LAMPS }, () => new THREE.Color()) },
   };
@@ -374,7 +469,7 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   let gone = false;
   document.fonts?.load('700 100px Unbounded', '12345678').then(() => { if (!gone) { paintDigits(digitCanvas); digitTex.needsUpdate = true; } }, () => {});
   const digits = many('Digits', new THREE.PlaneGeometry(.92, .92).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
-    uniforms: { uMap: { value: digitTex } }, vertexShader: DIGIT_VERT, fragmentShader: DIGIT_FRAG, transparent: true, depthWrite: false,
+    uniforms: { uMap: { value: digitTex }, uVeil: U.uVeil }, vertexShader: DIGIT_VERT, fragmentShader: DIGIT_FRAG, transparent: true, depthWrite: false,
   }), MAX, 2);
   const ink = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 2), 2).setUsage(THREE.DynamicDrawUsage);
   digits.mesh.geometry.setAttribute('aInk', ink);
@@ -384,12 +479,18 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   const waterOf = defines => new THREE.ShaderMaterial({ uniforms: U, defines, vertexShader: WATER_VERT, fragmentShader: WATER_FRAG, depthWrite: false });
   const plain = waterOf({}), living = waterOf({ LIVING: '' });
   const water = add('Water', new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), plain), .5); // after the tiles: most of the floor is hidden, so most of it costs nothing
-  water.position.y = FLOOR;
+  water.position.y = FLOOR; water.scale.setScalar(900); // seen at an angle it has to reach the dark
   const SNOW = 240, GLOWING = 220, snowGeo = new THREE.BufferGeometry();
   snowGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array((SNOW + GLOWING) * 3), 3));
   snowGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(Float32Array.from({ length: (SNOW + GLOWING) * 4 }, (_, i) => chance(i, 5)), 4));
-  const snowU = { ...U, uHalf: { value: new THREE.Vector2(1, 1) }, uColor: U.uEdge };
+  const snowU = { ...U, uHalf: { value: new THREE.Vector2(1, 1) }, uColor: U.uEdge, uPartyC: { value: C.clear.clone() } };
   add('Snow', new THREE.Points(snowGeo, new THREE.ShaderMaterial({ uniforms: snowU, vertexShader: SNOW_VERT, fragmentShader: SNOW_FRAG, transparent: true, depthWrite: false })), 1);
+  const SHAFTS = 7, shaftGeo = new THREE.BufferGeometry(), blade = [], hang = [];
+  for (let i = 0; i < SHAFTS; i++) for (const [x, y] of [[-1, 0], [1, 0], [1, 1], [-1, 0], [1, 1], [-1, 1]]) {
+    blade.push(x, y, 0); hang.push(-1.5 + 2.3 * (i + chance(i, 31) * .8) / SHAFTS, -.9 + 1.1 * chance(i, 32), .5 + 1.3 * chance(i, 33), chance(i, 34));
+  }
+  shaftGeo.setAttribute('position', new THREE.Float32BufferAttribute(blade, 3)); shaftGeo.setAttribute('aAt', new THREE.Float32BufferAttribute(hang, 4));
+  const shafts = add('Shafts', new THREE.Mesh(shaftGeo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: SHAFT_VERT, fragmentShader: SHAFT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })), .8);
   // the lights a shape carries: one halo per lamp, and the middle and colour of the brightest as its heart
   const lit = new Map();
   function lightsOf(geometry) {
@@ -427,10 +528,11 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     m.userData = { life, lights, salt }; m.visible = false;
     return m;
   }
-  const marks = markSheet(8, { uAbyss: U.uAbyss });
+  const marks = markSheet(32, { uAbyss: U.uAbyss });
   add('Marks', marks.mesh, 3);
 
   // ---------- board state ----------
+  const airX = new Float32Array(BUBBLES), airZ = new Float32Array(BUBBLES), airAt = new Float32Array(BUBBLES).fill(-9); // bubbles: where from, since when
   let board = null, field = null, cells = 0, cols = 1, rows = 1, turned = false;
   let time = 0, busy = 0, calm = calmQuery.matches, hovered = -1, pressed = -1;
   let boomAt = -1, boomCell = -1, waveAt = -1, ringX = 0, ringZ = 0, nopeAt = -1, nopeCell = -1;
@@ -446,7 +548,8 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   function setBoard(b, f, { flag, rise } = {}) {
     board = b; field = f; cells = b.w * b.h;
     drawFlag(flagCanvas.getContext('2d'), flag, 0, 0, 260, 200); flagTex.needsUpdate = true;
-    boomAt = waveAt = nopeAt = -1; U.uFly.value = 0; U.uBoom.value.w = U.uWave.value.w = 0;
+    leaving = rise && hadBoard && boomAt < 0 && !calm; hadBoard = true; waited = 0;
+    boomAt = waveAt = nopeAt = ring.at = -1; U.uFly.value = 0; U.uBoom.value.w = U.uWave.value.w = 0; if (flag) setGlow(flag);
     mines.mesh.count = chips.mesh.count = 0;
     layout();
     const o = b.start.length ? b.start[0] : 0;
@@ -457,11 +560,13 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
       start[i] = time + (calm ? 0 : .3 * Math.hypot(X[i] - X[o], Z[i] - Z[o]) / Math.hypot(cols, rows) + .06 * chance(i, 1));
     }
     roseAt = rise ? time : -9; if (rise) setZoom(1);
+    if (leaving && (place === 'menu' || place === 'lobby')) letGo(.4);
     if (rise && diving && diveAt >= 0 && time - diveAt < .05) holdBoard();
     wake(1.2);
   }
 
   // ---------- where things are on screen ----------
+  const eye = new THREE.Vector3(0, 40, 0); // where the camera really is; eyeX, eyeH, eyeZ are its place in a race, which pick() works with
   let W = 1, H = 1, tile = 30, midX = 0, midY = 0, eyeH = 40, eyeX = 0, eyeZ = 0, aimX = 0, aimZ = 0, driftX = 0, driftZ = 0, insets = null;
   // zoom: tile, midX and midY are what is on screen, fit, baseX and baseY the whole board. pan: the board point in the middle, goal: where zoom eases to
   let mag = 1, goal = 0, panX = 0, panZ = 0, fit = 30, baseX = 0, baseY = 0;
@@ -483,7 +588,6 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     const sx = W / 2 / fit, sz = H / 2 / fit;
     U.uSpan.value.set(sx, sz);
     zoomTo(mag);
-    water.scale.set(sx * 9, 1, sz * 9);
     wake(.1);
   }
   // a crop of the same picture: the eye stays, so every line of sight does too. The board always covers the place it fills at 1.
@@ -506,14 +610,45 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     const k = calm ? 1 : 1 - Math.exp(-dt * 10), pull = (v, pan, n) => { const room = Math.max(n / 2 / mag - 1, 0); return lerp(pan, clamp(pan, v - room, v + room), k); };
     zoomTo(mag, pull(X[cursor], panX, cols), pull(Z[cursor], panZ, rows)); // the keyboard cursor stays in sight, with half a tile around it
   }
+  // ---------- the camera's way from screen to screen ----------
+  // Whatever differs from where the camera belongs is kept as an offset that a critically damped spring takes to exactly 0, so it can be called back at any moment.
+  const AXES = Object.keys(POSES.race), LAG = [...AXES, 'tile', 'midX', 'midY'], off = {}, speed = {}, cam = { ...POSES.race };
+  for (const k of LAG) off[k] = speed[k] = 0;
+  let place = null, placeAt = -9, moving = false, shifted = null; // place: the scene asked for, null = nobody ever called setScene
+  function setScene(name, { flag } = {}) {
+    if (flag) setGlow(flag);
+    if (!POSES[name] || name === place) return;
+    const first = !place, next = POSES[name]; place = name; placeAt = time;
+    for (const k of AXES) off[k] = first ? 0 : cam[k] - next[k];
+    moving = true; wake(1.5);
+  }
+  function arrive() { for (const k of LAG) off[k] = speed[k] = 0; moving = false; }
+  function follow(dt) {
+    if (shifted) { // the free part of the screen changed: on a screen change the board glides over instead of jumping
+      const s = shifted; shifted = null;
+      if (place && !calm && (place !== 'race' || time - placeAt < .5)) { off.tile += s.tile - tile; off.midX += s.midX - midX; off.midY += s.midY - midY; moving = true; }
+    }
+    if (moving) {
+      const w = 5.6, e = Math.exp(-w * dt); let rest = 0;
+      for (const k of LAG) {
+        const x = off[k], v = speed[k], q = v + w * x;
+        off[k] = (x + q * dt) * e; speed[k] = (v - w * q * dt) * e;
+        rest = Math.max(rest, (Math.abs(off[k]) + Math.abs(speed[k])) / (k.startsWith('mid') ? 400 : k === 'tile' ? 20 : 1));
+      }
+      if (calm || rest < .0008) arrive();
+    }
+    const at = POSES[place || 'race']; for (const k of AXES) cam[k] = at[k] + off[k];
+  }
   function resize(to) {
     if (to) insets = to;
+    const old = { tile, midX, midY };
     const w = canvas.clientWidth || innerWidth, h = canvas.clientHeight || innerHeight;
     grain = Math.min(devicePixelRatio || 1, 2); const ratio = Math.min(grain, cap);
     const changed = w !== W || h !== H || ratio !== renderer.getPixelRatio();
     W = w; H = h;
     if (changed) { renderer.setPixelRatio(ratio); renderer.setSize(W, H, false); }
     layout();
+    if (changed) shifted = null; else if (old.tile !== tile || old.midX !== midX || old.midY !== midY) shifted ??= old;
     if (changed && board) paint(); // setSize wipes the canvas after this frame was drawn: without this it flashes black
   }
   function aim(dt) {
@@ -523,15 +658,23 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     eyeX = driftX * eyeH * .045; eyeZ = eyeH * look.lean + driftZ * eyeH * .035;
     const jolt = boomAt < 0 || calm ? 0 : Math.exp(-(time - boomAt) * 7) * .3;
     const jx = Math.sin(time * 71) * jolt, jz = Math.sin(time * 93 + 1) * jolt;
-    const near = eyeH * .5, s = near / eyeH;
-    camera.position.set(eyeX, eyeH, eyeZ);
-    camera.projectionMatrix.makePerspective((-midX / tile + jx - eyeX) * s, ((W - midX) / tile + jx - eyeX) * s,
-      (midY / tile + jz + eyeZ) * s, ((midY - H) / tile + jz + eyeZ) * s, near, eyeH - FLOOR + 6, camera.coordinateSystem);
+    follow(dt);
+    const away = moving || POSES[place]?.air > 0, lens = 1 - cam.wide, high = eyeH * lens, back = eyeZ * lens, t = tile + off.tile, mx = midX + off.midX, my = midY + off.midY + cam.low * H; // in a race lens is exactly 1 and every offset 0
+    const near = high * (away ? .12 : .5), s = near / high;
+    camera.position.set(eyeX, high, back); camera.quaternion.copy(DOWN);
+    camera.projectionMatrix.makePerspective((-mx / t + jx - eyeX) * s, ((W - mx) / t + jx - eyeX) * s,
+      (my / t + jz + back) * s, ((my - H) / t + jz + back) * s, near, away ? 400 : eyeH - FLOOR + 6, camera.coordinateSystem);
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
-    U.uEye.value = eyeH; U.uUnder.value.set(eyeX, eyeZ);
+    if (away) { // swing around the middle of the board: it stays where it is on screen
+      turnQ.setFromEuler(euler.set(cam.tilt, cam.turn, 0, 'YXZ'));
+      camera.position.applyQuaternion(turnQ).divideScalar(Math.max(1 + cam.close, .2)); camera.quaternion.premultiply(turnQ);
+    }
+    eye.copy(camera.position);
+    U.uEye.value = away ? eye.length() : eyeH; U.uUnder.value.set(eye.x, eye.z);
+    U.uVeil.value.set(cam.veil, cam.from * U.uEye.value, cam.to * U.uEye.value); U.uAir.value = cam.air;
   }
-  const place = e => { if (e.pointerType === 'mouse') { aimX = clamp(e.clientX / innerWidth * 2 - 1, -1, 1); aimZ = clamp(e.clientY / innerHeight * 2 - 1, -1, 1); } };
-  addEventListener('pointermove', place);
+  const steer = e => { if (e.pointerType === 'mouse') { aimX = clamp(e.clientX / innerWidth * 2 - 1, -1, 1); aimZ = clamp(e.clientY / innerHeight * 2 - 1, -1, 1); } };
+  addEventListener('pointermove', steer);
 
   // follow the line of sight down from the tile tops until it meets a top or a wall
   function pick(clientX, clientY) {
@@ -564,26 +707,78 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     return cellAt(clamp(colOf(i) + dx, 0, cols - 1), clamp(rowOf(i) + dy, 0, rows - 1));
   }
 
+  // ---------- light that runs through the water ----------
+  // One ring at a time: a countdown beat, a clear, a boom, the winner. pace: tiles per second, last: seconds until it is gone, wide: how thick, low: how much of it falls on open numbers.
+  const ring = { at: -1, x: 0, z: 0, pace: 1, last: 1, power: 0 }, glowC = snowU.uPartyC.value;
+  const setGlow = flag => { // the flag's colour as light: as bright for the darkest flag as for the others
+    const f = FLAGS.find(f => f.id === flag); if (!f) return;
+    glowC.set(f.color); glowC.multiplyScalar(1 / Math.max(glowC.r, glowC.g, glowC.b)).lerp(C.text, .12);
+  };
+  function sendRing(x, z, color, { pace = 17, last = 1.8, power = 1, wide = 1, low = 1 } = {}) {
+    if (calmQuery.matches) return;
+    Object.assign(ring, { at: time, x, z, pace, last, power }); U.uWaveC.value.copy(color); U.uWaveK.value.set(.5 / (wide * wide), low);
+  }
+  function drawRing() {
+    const t = time - ring.at, k = ring.at < 0 ? 1 : t / ring.last;
+    if (k >= 1 || calm) { ring.at = -1; U.uWave.value.w = 0; } else U.uWave.value.set(ring.x, ring.z, t * ring.pace, ring.power * (1 - k) * Math.min(1, t * 6));
+  }
+  const pulse = (strength = 1) => sendRing(0, 0, U.uGlow.value, { pace: 15, last: 1.1, power: .7 * clamp(+strength || 0, 0, 2), wide: 1.6, low: .15 });
+  function celebrate({ flag } = {}) { if (flag) setGlow(flag); rings = 3; ringAt = time; cheer(7); }
+  // plankton that wakes in the flag's colour and rises
+  let cheerTo = -9, rings = 0, ringAt = 0;
+  const cheer = s => { cheerTo = Math.max(cheerTo, time + s); };
+  function drawCheer(dt) {
+    U.uParty.value = clamp(U.uParty.value + dt * (time < cheerTo && !calm ? 2.5 : -.6), 0, 1); U.uFall.value += dt * U.uParty.value * .2;
+    if (rings && time >= ringAt) { rings--; ringAt = time + .9; sendRing(0, 0, glowC, { pace: 12, last: 2.4, power: .8, wide: 2.6 }); }
+  }
+
   // ---------- events ----------
   function onEvent(ev, f) {
     if (!board) return;
     field = f; touched = true;
+    if (moving && place === 'race') arrive(); // played before we were there: the picture has to agree with pick() at once
     switch (ev.type) {
       case 'open':
         if (!ev.cells.length) break;
         ringX = X[ev.from ?? ev.cells[0].i]; ringZ = Z[ev.from ?? ev.cells[0].i]; // a clear wave starts at the last tile opened
         stirAt[stirs] = time; stirBy[stirs] = Math.min(1, .45 + ev.cells.length * .03); U.uStir.value[stirs].set(ringX, ringZ, 0, 0); stirs = (stirs + 1) % STIRS;
         for (const { i, d = 0 } of ev.cells) {
-          from[i] = Y[i]; start[i] = time + (calm ? 0 : Math.min(d * .024, .42)); span[i] = board.nums[i] ? .26 : .55;
+          from[i] = Y[i]; start[i] = time + (calm ? 0 : Math.min(d * .024, .42)); span[i] = board.nums[i] ? .3 : .65;
+        }
+        if (ev.cells.length > 9) { // a big one sends its light over the board and lets go of some air
+          sendRing(ringX, ringZ, U.uGlow.value, { pace: 26, last: .9, power: Math.min(.7, .3 + ev.cells.length * .01), wide: 1.5, low: .12 });
+          const holes = ev.cells.filter(c => !board.nums[c.i]);
+          for (let n = 0; n < Math.min(BUBBLES, 3 + holes.length / 4) && holes.length; n++) { const { i } = holes[Math.floor(chance(n, time) * holes.length)]; airX[n] = X[i]; airZ[n] = Z[i]; airAt[n] = start[i] + .12 + n * .05; }
         }
         wake(1.3); break;
       case 'flag': flagAt[ev.i] = time; wake(.4); break;
       case 'nope': nopeAt = time; nopeCell = ev.i; wake(.4); break;
-      case 'clear': waveAt = time; wake(2); break;
+      case 'clear': // big: main.js may ask for more at the end of a match
+        waveAt = time; sendRing(ringX, ringZ, glowC, { pace: PACE, last: ev.big ? 2.4 : 1.9, power: ev.big ? 1.5 : 1.1, wide: ev.big ? 3 : 1.8 });
+        cheer(ev.big ? 5 : 2.2); if (ev.big) { rings = 2; ringAt = time + .9; } wake(2.2); break;
       case 'boom':
         boomAt = time; boomCell = ev.i ?? board.mines.indexOf(1); ringX = X[boomCell]; ringZ = Z[boomCell]; wake(1.6); // which mine got a rival is not known
+        sendRing(ringX, ringZ, C.shock, { pace: BLAST, last: .95, power: .6, wide: 1 });
         chips.mesh.count = calm ? 0 : CHIPS;
     }
+  }
+
+  function drawAir() {
+    for (let n = 0; n < BUBBLES; n++) {
+      const t = time - airAt[n], k = t / (1 + .5 * chance(n, 61)); if (k <= 0 || k >= 1 || calm || !extra) continue;
+      marks.push(4, airX[n] + Math.sin(t * 5 + n) * .14 + (chance(n, 62) - .5) * .5, -1 + 5 * k, airZ[n] + Math.cos(t * 4 + n * 2) * .1 - k * .3, (.05 + .1 * chance(n, 63)) * (.7 + .5 * k), 0, .7 * Math.min(1, k * 6) * Math.min(1, (1 - k) * 4), U.uGlow.value);
+    }
+  }
+  // calm, dark water behind the words in the middle of the screen, and the light above the board, which stumbles when a mine goes off
+  const shade = new THREE.Color(); let gloom = 0, day = 1;
+  function drawGloom(dt) {
+    const since = time - boomAt, blown = boomAt >= 0, over = waveAt >= 0 && time - waveAt > .35, want = blown ? .8 : over ? .78 : 0;
+    gloom = lerp(want, gloom, Math.exp(-dt * (want ? 9 : 5)));
+    const l = insets?.left || 0, r = insets?.right || 0, t = insets?.top || 0, b = insets?.bottom || 0, w = (W - l - r) / 2 / tile, h = (H - t - b) / 2 / tile;
+    if (cam.dark > .01) marks.push(3, panX, .3, panZ, w * 1.25, .6, cam.dark, U.uAbyss.value, h / w * 1.1);
+    if (gloom > .01) marks.push(3, panX, .3, panZ, Math.min(w * 1.2, 9.5 * fit / tile), .15, gloom * (1 - cam.dark), shade.copy(U.uAbyss.value).lerp(U.uWater.value, .3), .55);
+    const low = !blown ? 1 : calm ? .7 : 1 - .3 * clamp(since * 3, 0, 1) - .4 * dip(since, .16) - .3 * dip(since, .52);
+    day = blown ? low : lerp(1, day, Math.exp(-dt * 4)); U.uSun.value.copy(SUN).multiplyScalar(day);
   }
 
   // ---------- one frame of the board ----------
@@ -600,11 +795,11 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   // thrown outward by the blast, then dragged down by the water. Leaves the pose in m4.
   function thrown(i, y0, seed, weight) {
     const dx = X[i] - ringX, dz = Z[i] - ringZ, r = Math.hypot(dx, dz) || .01;
-    const t = Math.max(0, time - boomAt - Math.min(r * .02, .38)), push = weight * 7 / (1.6 + r * .55), a = chance(i, seed) * 6.283;
-    const go = 1 - Math.exp(-4 * t), away = push * go * (.7 + .6 * chance(i, seed + 1));
+    const t = Math.max(0, time - boomAt - r / BLAST), push = weight * 6.5 / (1.5 + r * .42), a = chance(i, seed) * 6.283, late = Math.max(0, t - .2);
+    const go = 1 - Math.exp(-3.4 * t), away = push * go * (.7 + .6 * chance(i, seed + 1));
     const ux = dx / r * .85 + Math.cos(a) * .3, uz = dz / r * .85 + Math.sin(a) * .3;
-    va.set(X[i] + ux * away, y0 + go * push * (.7 + 1.3 * chance(i, seed + 2)) - 15 * t * t, Z[i] + uz * away);
-    quat.setFromAxisAngle(axis.set(uz + .001, (chance(i, seed + 3) - .5) * .8, -ux).normalize(), go * push * (.35 + .6 * chance(i, seed + 4)) + t * 1.5 * weight);
+    va.set(X[i] + ux * away, y0 + go * push * (.6 + 1.1 * chance(i, seed + 2)) - 7.5 * late * late, Z[i] + uz * away);
+    quat.setFromAxisAngle(axis.set(uz + .001, (chance(i, seed + 3) - .5) * .8, -ux).normalize(), go * push * (.3 + .5 * chance(i, seed + 4)) + t * .5 * weight);
     return m4.compose(va, quat, vb.set(1, 1, 1));
   }
 
@@ -623,15 +818,16 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
 
   function drawCells(dt, hover, press) {
     const blown = boomAt >= 0, since = time - boomAt, fadeOut = blown && calm ? clamp(since / .5, 0, 1) : 0;
-    const waved = waveAt >= 0 ? (time - waveAt) * 17 : -1;
+    const waved = waveAt >= 0 ? (time - waveAt) * PACE : -1;
     const asks = press >= 0 && field.open[press] ? press : -1, askC = colOf(asks), askR = rowOf(asks); // a pressed number dips the tiles it touches
     let flags = 0;
     for (let i = 0; i < cells; i++) {
       const open = field.open[i], num = board.nums[i], k = clamp((time - start[i]) / span[i], 0, 1), waiting = open && time < start[i];
       const asked = asks >= 0 && !open && Math.abs(colOf(i) - askC) < 2 && Math.abs(rowOf(i) - askR) < 2;
-      const want = blown ? 0 : asked ? -.12 : i === press ? (open ? 0 : -.14) : i === hover && !open ? .08 : 0;
-      lift[i] += clamp(want - lift[i], -dt * 1.6, dt * 1.6);
-      let y = calm ? (num || !open ? topOf(i) : 0) : waiting ? from[i] : open && !num && from[i] > -5 ? from[i] - 13 * k * (.3 + .7 * k) : lerp(from[i], topOf(i), from[i] < -5 ? back(k) : out3(k));
+      const want = blown ? 0 : asked ? -.12 : i === press ? (open ? 0 : -.14) : i === hover && !open ? .1 : 0;
+      lift[i] = lerp(want, lift[i], Math.exp(-dt * 26));
+      let y = calm ? (num || !open ? topOf(i) : 0) : waiting ? from[i] : from[i] < -5 ? lerp(from[i], topOf(i), back(k)) : open ? lerp(from[i], num ? topOf(i) : -13, sink(k)) : topOf(i);
+      if (waiting && !calm && start[i] - time < .1) y += .1 - (start[i] - time); // the wave lifts it, then it goes
       if (open && !num && k >= 1) y = -20;
       let x = X[i];
       const nope = nopeAt >= 0 && i === nopeCell ? Math.max(0, 1 - (time - nopeAt) / .3) : 0;
@@ -643,18 +839,18 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
       if (from[i] < -5 && time < start[i] && !calm) { hide(tiles, i); hide(tiles, MAX + i); hide(ledges, i); hide(digits, i); continue; } // still down there
       const s = from[i] < -5 && !calm ? Math.min(k * 4, 1) : 1;
       const asLedge = open && num && !waiting, asTile = !open || waiting || (!num && k < 1);
-      const glow = (1 + (chance(i, 9) - .5) * .1) * (i === hover ? (open ? 1.25 : 1.55) : 1) * (i === press && !open ? .82 : asked ? 1.35 : 1) * (1 + nope * .5);
+      const glow = (1 + (chance(i, 9) - .5) * .1) * (i === hover ? (open ? 1.25 : 1.75) : 1) * (i === press && !open ? .82 : asked ? 1.35 : 1) * (1 + nope * .5) * (open && !calm && from[i] > -5 ? 1 + (num ? .3 : .9) * Math.max(0, 1 - Math.abs(time - start[i] - .02) / .22) : 1); // lit as the wave passes
       const fade = Math.max(fadeOut, calm ? (open && !num ? k : asTile && !open ? 1 - k : 0) : 0);
       tint(tiles, i, glow, glow, glow); tint(tiles, MAX + i, 1, 1, 1);
 
       if (blown && !calm) {
         if (asTile && !(open && !num)) {
-          thrown(i, y, 20, 1).toArray(tiles.M, i * 16); tiles.F[i] = clamp(since * 1.4 - .75, 0, 1);
+          thrown(i, y, 20, 1).toArray(tiles.M, i * 16); tiles.F[i] = clamp(since * 1.7 - 1.35, 0, 1);
           flags = drawFlagAt(i, flags, y, true, tiles.F[i]);
         } else hide(tiles, i);
         hide(tiles, MAX + i);
         if (asLedge) {
-          const f = clamp(since * 1.4 - .6, 0, 1);
+          const f = clamp(since * 1.7 - 1.2, 0, 1);
           thrown(i, y, 40, .6).toArray(ledges.M, i * 16); ledges.F[i] = f;
           m4.toArray(digits.M, i * 16); ink.array[i * 2 + 1] = Math.min(ink.array[i * 2 + 1], clamp(1 - since * 3, 0, 1));
         }
@@ -688,11 +884,11 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   function drawBlast(since) {
     let n = 0;
     for (let i = 0; i < cells; i++) if (board.mines[i]) {
-      const hit = i === boomCell, wait = hit ? 0 : .06 + Math.hypot(X[i] - ringX, Z[i] - ringZ) * .02;
+      const hit = i === boomCell, wait = hit ? 0 : .05 + Math.hypot(X[i] - ringX, Z[i] - ringZ) / BLAST; // in the order the pressure reaches them
       const t = Math.max(0, since - wait), s = calm ? 1 : back(clamp(t / .16, 0, 1)) * (hit ? 1.5 * (1 - clamp(since * 5 - .6, 0, 1)) : 1);
-      const down = calm ? 0 : Math.max(0, t - .28);
-      stand(mines, n, X[i], (calm ? .2 : -.1 + s * .3) - 16 * down * down, Z[i], Math.max(s, 0), Math.max(s, 0), calm ? Math.max(1 - since * 6, clamp(since * 2 - 1, 0, 1)) : clamp(since * 1.5 - 1, 0, 1));
-      const c = hit ? 1.5 : 1;
+      const down = calm ? 0 : Math.max(0, t - .3);
+      stand(mines, n, X[i], (calm ? .2 : -.1 + s * .3) - 9 * down * down, Z[i], Math.max(s, 0), Math.max(s, 0), calm ? Math.max(1 - since * 6, clamp(since * 2 - 1, 0, 1)) : clamp(since * 1.7 - 1.35, 0, 1));
+      const c = hit ? 1.5 : 1 + .6 * Math.max(0, 1 - t * 4);
       tint(mines, n++, c, c, c);
     }
     mines.mesh.count = n; sent(mines);
@@ -708,6 +904,7 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   }
 
   // ---------- the slow life below ----------
+  let leaving = false, hadBoard = false, waited = 0, passAt = -1; // leaving: there is an old board that can sink, waited: how long the new one was held back for it, passAt: since when it sinks
   let depth = 1, shown = 1, cameAt = 0, diveAt = -1, diving = false, swapped = true, hoist = 0, flowing = 0, drift = 0, roseAt = -9, stirs = 0;
   const stirAt = new Float32Array(STIRS).fill(-9), stirBy = new Float32Array(STIRS);
   seaOf(1);
@@ -722,9 +919,17 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     diveAt = time; diving = dive; swapped = false;
     if (dive && time - roseAt < .05) holdBoard(); // the board was set a moment ago: it rises after the fall too
   }
-  function holdBoard() {
-    for (let i = 0; i < cells; i++) if (start[i] > -9) start[i] += HOLD;
-    roseAt = -9; wake(HOLD + 1.2);
+  function holdBoard() { roseAt = -9; letGo(HOLD - waited); }
+  // the board that was here sinks into the dark, the new one waits for that
+  function letGo(wait) {
+    if (leaving && passAt < 0) passAt = time;
+    for (let i = 0; i < cells; i++) if (start[i] > -9) start[i] += wait;
+    waited += wait; wake(wait + 1.2);
+  }
+  function sinkOld() {
+    const k = (time - passAt) / .4, gone = passAt < 0 || k >= 1; if (gone) passAt = -1;
+    for (const set of [tiles, ledges, digits, poles, cloths]) set.mesh.position.y = gone ? 0 : -11 * k * k;
+    return !gone;
   }
   function changeDepth(dt) {
     U.uRush.value = 0;
@@ -768,8 +973,8 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
       // its light falls on its own skin, and on the murk behind it as the eye sees it
       m.updateMatrixWorld(); va.copy(lights.heart).applyMatrix4(m.matrixWorld);
       u.uHeart.value.set(va.x, va.y + .8, va.z, 6 * u.uShine.value);
-      const s = (eyeH - FLOOR) / (eyeH - va.y), r = life.lamp * big;
-      U.uLamps.value[lamps].set(eyeX + (va.x - eyeX) * s, eyeZ + (va.z - eyeZ) * s, 1 / (r * r), .09 * u.uShine.value * (1 - U.uAway.value));
+      const s = (eye.y - FLOOR) / (eye.y - va.y), r = life.lamp * big;
+      U.uLamps.value[lamps].set(eye.x + (va.x - eye.x) * s, eye.z + (va.z - eye.z) * s, 1 / (r * r), .09 * u.uShine.value * (1 - U.uAway.value));
       U.uLampC.value[lamps++].copy(lights.tone);
     }
     while (lamps < LAMPS) U.uLamps.value[lamps++].w = 0;
@@ -817,7 +1022,7 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   }
 
   // ---------- how often, and how well ----------
-  let touched = false, cursorWas = -1, held = 0, due = 0, firstAt = 0, drawnAt = 0, spent = 0, frames = 0, even = 0, simpler = false;
+  let touched = false, cursorWas = -1, held = 0, due = 0, firstAt = 0, drawnAt = 0, spent = 0, frames = 0, even = 0, simpler = false, plainer = false, extra = 1;
   // Called on every refresh of the screen. A skipped call hands its dt to the next picture; anything the player did is drawn at once.
   function draw({ dt = 0, hover = -1, press = -1, cursor = -1, flow = 0 } = {}) {
     dt = clamp(dt || 0, 0, .1); held = Math.min(held + dt, .1); due -= dt;
@@ -836,36 +1041,41 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     if (spent / frames > 24 && even < frames * .9) lower();
     spent = frames = even = 0;
   }
-  // one step down, for good. Only ever right before a paint: a new pixel ratio wipes the canvas.
+  // One step down, for good. The first one also takes the shafts, silt and bubbles; the caustics and half the snow go last. Only ever right before a paint: a new pixel ratio wipes the canvas.
   function lower() {
     const ratio = renderer.getPixelRatio();
-    if (ratio > 1) { cap = ratio > 1.5 ? 1.5 : 1; renderer.setPixelRatio(cap); zoomTo(mag); } else simpler = true;
+    if (ratio > 1) { cap = ratio > 1.5 ? 1.5 : 1; renderer.setPixelRatio(cap); zoomTo(mag); } else simpler = plainer;
+    plainer = true;
   }
 
   function paint(dt = 0, hover = -1, press = -1, cursor = -1, flow = 0) {
+    if (plainer) extra = Math.max(0, extra - dt);
     if (simpler) U.uRich.value = Math.max(0, U.uRich.value - dt); // the extras fade out over a second
     calm = calmQuery.matches;
     time += dt; U.uT.value = calm ? 20 : time;
     glide(dt, cursor); aim(dt); changeDepth(dt); drawFlow(dt, flow); drawDeep(); drawRare();
     water.material = rare || U.uAlive.value + U.uRush.value + flowing > .01 ? living : plain;
-    snowGeo.setDrawRange(0, Math.round((SNOW + GLOWING * Math.min(1, U.uAlive.value + U.uRush.value)) * (.4 + .6 * U.uRich.value)));
+    snowGeo.setDrawRange(0, Math.round((SNOW + GLOWING * Math.min(1, U.uAlive.value + U.uRush.value + U.uParty.value)) * (.4 + .6 * U.uRich.value)));
     const since = time - boomAt, blast = boomAt >= 0;
     U.uFly.value = blast && !calm ? clamp(since * 8, 0, 1) : 0;
     U.uBoom.value.set(ringX, 1.2, ringZ, blast && !calm ? 7 * Math.exp(-since * 5) : 0);
-    if (waveAt >= 0) {
-      const k = (time - waveAt) / 1.8;
-      U.uWave.value.set(ringX, ringZ, calm ? 0 : (time - waveAt) * 17, k < 1 && !calm ? 1 - k : 0);
-    }
+    drawCheer(dt); drawRing();
     if (board) {
       if (hover !== hovered || press !== pressed) { hovered = hover; pressed = press; wake(.3); }
-      if (time <= busy || !dt) drawCells(dt, hover, press);
+      if (!sinkOld() && (time <= busy || !dt)) drawCells(dt, hover, press);
       if (blast && !calm) {
-        const k = clamp(since / .75, 0, 1), f = clamp(since / .2, 0, 1);
-        marks.push(1, ringX, .3, ringZ, 1 + 15 * out3(k), lerp(.86, .985, out3(k)), .42 * (1 - k), C.text);
-        marks.push(0, ringX, .3, ringZ, .6 + 2.6 * out3(f), .8, .95 * (1 - f * f), C.mine);
+        const f = clamp(since / .24, 0, 1), go = 1 - Math.exp(-2.6 * since), thin = clamp(since * 5, 0, 1) * clamp(2.6 - since * 1.6, 0, 1);
+        for (let i = 0; i < 9 * extra; i++) { // silt hangs in the water where it happened
+          const a = i * 2.4 + chance(i, 51), d = (.4 + 3.4 * chance(i, 52)) * go;
+          marks.push(3, ringX + Math.cos(a) * d, .3, ringZ + Math.sin(a) * d, .7 + (1.6 + 1.6 * chance(i, 53)) * go, 0, .34 * thin, C.silt);
+        }
+        marks.push(3, ringX, .3, ringZ, .8 + 2.4 * out3(f), .3, .8 * (1 - f * f), C.mine);
+        marks.push(1, ringX, .3, ringZ, .5 + since * BLAST, 1 - .16 / (.5 + since * BLAST), .22 * Math.max(0, 1 - since / .6), C.text);
       }
       if (cursor >= 0 && cursor < cells && !blast) marks.push(2, X[cursor], .02, Z[cursor], .66 + (calm ? 0 : Math.sin(time * 4) * .02), Math.max(.075, 1.4 / tile), 1, C.text);
     }
+    U.uShafts.value = .3 * Math.max(U.uSky.value, cam.light) * extra * (1 + cam.air * .5); shafts.visible = U.uShafts.value > .01;
+    drawAir(); drawGloom(dt);
     marks.flush();
     renderer.render(scene, camera);
   }
@@ -878,14 +1088,14 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   window.scene = scene; window.__renderer__ = renderer; window.__THREE_CAMERA__ = camera;
 
   return {
-    setBoard, setDepth, sighting, onEvent, draw, resize, pick, move, rectOf, zoomBy, panBy, setZoom, zoom: () => mag,
+    setBoard, setDepth, setScene, pulse, celebrate, sighting, onEvent, draw, resize, pick, move, rectOf, zoomBy, panBy, setZoom, zoom: () => mag,
     dispose() {
       gone = true;
-      removeEventListener('pointermove', place);
+      removeEventListener('pointermove', steer);
       for (const m of [...seas, ...rares].flat().filter(Boolean)) { scene.remove(m); m.traverse(o => { o.material.dispose(); o.geometry.dispose(); }); } // models.js keeps the arrays, this only frees the GPU
       scene.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); if (o.isInstancedMesh) o.dispose(); });
       plain.dispose(); for (const o of warm.children) o.material.dispose();
-      topsTex.dispose(); flagTex.dispose(); digitTex.dispose();
+      topsTex.dispose(); U.uGrain.value.dispose(); flagTex.dispose(); digitTex.dispose();
       renderer.dispose();
       delete window.scene; delete window.__renderer__; delete window.__THREE_CAMERA__;
     },

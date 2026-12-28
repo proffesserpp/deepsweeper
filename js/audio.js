@@ -36,6 +36,7 @@ const SOUNDS = {
     T('triangle', 260, 62, t, 0.45, 0.45, 0.004); // the part a phone speaker can play
     T('sine', 78, 34, t, 1.25, 0.75, 0.01);
     H('lowpass', 320, 90, t, 1.2, 0.5, 0.6);
+    T('sine', 52, 30, t + 0.25, 1.35, 0.15, 0.2); // a deeper rumble that rolls on to about 1.2 s, well before 'rise'
   },
   rise(T, H, p, t) { // soft upward swell
     T('sine', 220, 540, t, 0.8, 0.2, 0.3);
@@ -57,6 +58,13 @@ const SOUNDS = {
   tick(T, H, p, t) { // countdown
     T('sine', 880, 880, t, 0.06, 0.28);
     T('sine', 1760, 1760, t, 0.02, 0.05);
+  },
+  pulse(T, H, p, t) { // countdown ring: a low soft bell under 'tick', so the tick still reads
+    T('sine', 330, 300, t, 0.3, 0.12, 0.01);
+  },
+  glide(T, H, p, t) { // a screen change: water passing, very soft
+    H('bandpass', 350, 900, t, 0.5, 0.07, 1.2);
+    T('sine', 260, 180, t, 0.5, 0.04, 0.1);
   },
   go(T, H, p, t) {
     T('triangle', 523, 523, t, 0.3, 0.22);

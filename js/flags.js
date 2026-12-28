@@ -20,7 +20,7 @@ const disc = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.
 const EMBLEMS = {
   sun: c => disc(c, 0, 0, .78),
   tide: c => {
-    c.lineWidth = .42; c.lineJoin = c.lineCap = 'round';
+    c.lineWidth = .48; c.lineJoin = c.lineCap = 'round';
     for (const y of [-.44, .44]) {
       c.beginPath(); c.moveTo(-.86, y + .16);
       c.lineTo(-.43, y - .2); c.lineTo(0, y + .16); c.lineTo(.43, y - .2); c.lineTo(.86, y + .16); c.stroke();
@@ -33,9 +33,9 @@ const EMBLEMS = {
     c.closePath(); c.fill();
   },
   nova: c => poly(c, [[0, -1], [.27, -.27], [1, 0], [.27, .27], [0, 1], [-.27, .27], [-1, 0], [-.27, -.27]]),
-  bubble: c => { c.lineWidth = .4; c.beginPath(); c.arc(0, 0, .66, 0, Math.PI * 2); c.stroke(); },
+  bubble: c => { c.lineWidth = .48; c.beginPath(); c.arc(0, 0, .66, 0, Math.PI * 2); c.stroke(); },
   frost: c => {
-    c.lineWidth = .44; c.lineCap = 'round';
+    c.lineWidth = .48; c.lineCap = 'round';
     c.beginPath(); c.moveTo(-.64, -.64); c.lineTo(.64, .64); c.moveTo(.64, -.64); c.lineTo(-.64, .64); c.stroke();
   },
   dock: c => { c.fillRect(-.84, -.84, .84, .84); c.fillRect(0, 0, .84, .84); },
@@ -55,7 +55,11 @@ export function drawFlag(ctx, id, x, y, w, h) {
   ctx.save();
   ctx.fillStyle = flag.color;
   ctx.fillRect(x, y, w, h);
-  const r = Math.min(w, h) * .36;
+  const light = ctx.createLinearGradient(x, y, x + w, y + h);
+  light.addColorStop(0, 'rgb(255 255 255 / .22)'); light.addColorStop(.5, 'rgb(255 255 255 / 0)'); light.addColorStop(1, 'rgb(0 0 0 / .24)');
+  ctx.fillStyle = light;
+  ctx.fillRect(x, y, w, h);
+  const r = Math.min(w, h) * .38;
   ctx.translate(x + w / 2, y + h / 2);
   ctx.scale(r, r);
   ctx.fillStyle = ctx.strokeStyle = LIGHT_EMBLEM.has(flag.id) ? PAPER : INK;
@@ -74,6 +78,12 @@ export function flagImage(id, px) {
     ctx.roundRect?.(0, 0, px, px, px * .22);
     if (ctx.roundRect) ctx.clip();
     drawFlag(ctx, id, 0, 0, px, px);
+    // enamel pin edge: lit from the upper left, shaded lower right
+    const lw = Math.max(1, px * .045), e = ctx.createLinearGradient(0, 0, px, px);
+    e.addColorStop(0, 'rgb(255 255 255 / .7)'); e.addColorStop(.45, 'rgb(255 255 255 / .1)');
+    e.addColorStop(.55, 'rgb(0 0 0 / .1)'); e.addColorStop(1, 'rgb(0 0 0 / .5)');
+    ctx.beginPath(); ctx.roundRect?.(lw / 2, lw / 2, px - lw, px - lw, Math.max(0, px * .22 - lw / 2));
+    ctx.strokeStyle = e; ctx.lineWidth = lw; ctx.stroke();
     cache.set(key, canvas.toDataURL());
   }
   return cache.get(key);

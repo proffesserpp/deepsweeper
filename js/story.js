@@ -1,13 +1,14 @@
 // First-run "how to play": four short scenes that play on their own.
 // Each scene is a tiny board that acts out one rule. One clock per scene drives the progress bars;
 // hold sets is-paused on the root, which freezes the CSS animations with them.
+import { flagImage } from './flags.js';
 
 const SCENE_MS = 4000;
 const HOLD_MS = 180; // a press longer than this is a hold (pause), not a tap
 
 const SCENES = [
   { art: 'count', title: 'The number counts the mines touching it.', line: 'A 2 means exactly 2 of the tiles touching it hide mines.' },
-  { art: 'flag', title: 'Flag it (hold, or right-click), then open the rest.', line: 'Once a number has all its mines flagged, the other tiles next to it are safe.' },
+  { art: 'flag', title: 'Flag it (hold, or right-\u2060click), then open the rest.', line: 'Once a number has all its mines flagged, the other tiles next to it are safe.' },
   { art: 'hit', title: 'Hit a mine and you start over on a new board.', line: 'Your board blows apart. The race keeps going.' },
   { art: 'race', title: 'The fastest clear wins the race.', line: 'First to 3 wins the match.' },
 ];
@@ -58,35 +59,57 @@ function openPatch(w, h, mines) {
   return seen;
 }
 
+// The mine of the 3D board seen from above (same proportions as mineGeometry, x100), so colours come from CSS.
+const MINE = `<svg viewBox="-42 -42 84 84">${[0, 45, 90, 135, 180, 225, 270, 315]
+  .map((a) => {
+    const tip = a % 90 ? 36 : 40;
+    return `<g transform="rotate(${a})"><path class="m-horn" d="M20 -6.5L${tip - 8} -5.5V5.5L20 6.5Z"/><path class="m-tip" d="M${tip - 8.5} -6.4L${tip} -4.6V4.6L${tip - 8.5} 6.4Z"/></g>`;
+  })
+  .join('')}<circle class="m-body" r="25"/><circle class="m-lit" cx="-4" cy="-4" r="18"/><circle class="m-horn" r="11"/><circle class="m-tip" r="6"/><ellipse class="m-glint" cx="-13" cy="-12" rx="5.5" ry="4" transform="rotate(-40 -13 -12)"/></svg>`;
+
+function mine() {
+  const m = el('i', 'story-mine');
+  m.innerHTML = MINE; // constant markup, nothing from outside
+  return m;
+}
+
+// The player's own flag, as picked in the menu.
+function flag() {
+  let id = null;
+  try { id = localStorage.getItem('sweep-flag'); } catch { /* sandboxed: the first flag */ }
+  const cloth = el('span', 'story-cloth');
+  cloth.style.backgroundImage = `url(${flagImage(id, 96)})`;
+  return el('i', 'story-flag', cloth);
+}
+
 // One tile: a sunk ledge with a thick lid on top. Opening lifts the lid; the number and mine pop out.
 // With reduce motion the final state is built directly, so the static scene is the finished picture.
 function cell(reduce, o = {}) {
   const t = el('div', 'story-tile');
   const reveal = o.reveal && !reduce;
-  if (o.open || (o.reveal && reduce)) t.classList.add('is-open');
+  // The classes always describe the finished picture; animations only play the way into it (fill: backwards).
+  if (o.open || o.reveal) t.classList.add('is-open');
+  if (o.brk) t.classList.add('is-gone');
   if (reveal) t.classList.add('story-reveal');
   if (o.lit && !reduce) t.classList.add('story-lit');
   if (o.popNum && !reduce) t.classList.add('story-pop-num');
   t.style.setProperty('--d', `${o.d ?? 0}ms`);
   t.append(el('span', 'story-lid'));
   if (o.n) t.append(el('b', `story-num story-n${o.n}`, String(o.n)));
-  if (o.mine) t.append(el('i', 'story-mine'));
+  if (o.mine) t.append(mine());
   if (o.burst && !reduce) t.append(el('i', 'story-burst'));
   if (o.flag) {
-    const f = el('i', reduce ? 'story-flag' : 'story-flag story-plant');
+    const f = flag();
+    if (!reduce) f.classList.add('story-plant');
     f.style.setProperty('--d', `${o.fd ?? 0}ms`);
     t.append(f);
   }
-  if (o.brk) {
-    if (reduce) {
-      t.classList.add('is-gone');
-    } else {
-      t.classList.add('story-break');
-      t.style.setProperty('--bd', `${o.bd ?? 0}ms`);
-      t.style.setProperty('--dx', String(o.brk.dx));
-      t.style.setProperty('--dy', String(o.brk.dy));
-      t.style.setProperty('--rot', `${o.brk.rot}deg`);
-    }
+  if (o.brk && !reduce) {
+    t.classList.add('story-break');
+    t.style.setProperty('--bd', `${o.bd ?? 0}ms`);
+    t.style.setProperty('--dx', String(o.brk.dx));
+    t.style.setProperty('--dy', String(o.brk.dy));
+    t.style.setProperty('--rot', `${o.brk.rot}deg`);
   }
   return t;
 }
@@ -150,6 +173,13 @@ function art(kind, reduce) {
     // three boards filling at their own speed; the fastest gets the label
     const lanes = [['Chill', 300], ['Steady', 210], ['Cracked', 140]].map(([name, step], k) => {
       const cells = Array.from({ length: 16 }, (_, i) => cell(reduce, { reveal: true, d: i * step }));
+      if (k === 2) {
+        cells.forEach((c, i) => {
+          const wave = el('i', 'story-wave');
+          wave.style.setProperty('--d', `${15 * step + 240 + ((i % 4) + Math.floor(i / 4)) * 60}ms`);
+          c.append(wave);
+        });
+      }
       const slot = el('span', 'story-slot');
       if (k === 2) {
         const win = el('b', 'story-win', 'Cleared first');
@@ -164,7 +194,7 @@ function art(kind, reduce) {
 }
 
 function backdrop() {
-  return el('div', 'story-back', el('i', 'story-deep story-deep-a'), el('i', 'story-deep story-deep-b'));
+  return el('div', 'story-back', ...['deep story-deep-a', 'deep story-deep-b', 'shafts', 'snow story-snow-far', 'snow story-snow-near'].map((c) => el('i', `story-${c}`)));
 }
 
 export function playStory(container, onDone) {

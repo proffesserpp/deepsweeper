@@ -46,61 +46,85 @@ function rod(a, b, r0, r1, sides, hex, open = false) {
     [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], [e.x, e.y, e.z]];
 }
 
-// A square slab with cut corners: flat top, soft bevel (tilted vertex normals), dark sides. 44 triangles.
-function slab({ size, cut, bevel, height, top, edge, side }) {
+// A square slab with cut corners: flat top, bevel, dark sides. 44 triangles.
+// lip: colour along the top edge. chip: how deep each corner of the break line sits (x bevel) and how far it is pulled in,
+// for a hewn edge; the four sides still reach size / 2 and the flat top stays as it is.
+function slab({ size, cut, bevel, height, top, lip, edge, side, chip = [] }) {
   const h = size / 2;
   const outline = (r, c) => [[r - c, -r], [r, -r + c], [r, r - c], [r - c, r], [-r + c, r], [-r, r - c], [-r, -r + c], [-r + c, -r]];
-  const inner = outline(h - bevel, cut * .7), outer = outline(h, cut);
+  const inner = outline(h - bevel, cut * .7);
+  const outer = outline(h, cut).map(([x, z], i) => { const [deep = 1, pull = 0] = chip[i] ?? []; return [x * (1 - pull), -bevel * deep, z * (1 - pull)]; });
   const pos = [], nor = [], col = [];
-  const vert = (p, y, n, hex) => {
+  const vert = (p, n, hex) => {
     color.set(hex);
-    pos.push(p[0], y, p[1]); nor.push(...n); col.push(color.r, color.g, color.b);
+    pos.push(...p); nor.push(...n); col.push(color.r, color.g, color.b);
   };
-  const out = (p, tilt) => {
-    const l = Math.hypot(p[0], p[1]);
-    return [p[0] / l * Math.sin(tilt), Math.cos(tilt), p[1] / l * Math.sin(tilt)];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  // every bevel triangle gets its own true normal, so each facet catches the light by itself
+  const facet = (...v) => {
+    a.set(...v[0][0]); b.set(...v[1][0]).sub(a); c.set(...v[2][0]).sub(a);
+    const n = b.cross(c).normalize().toArray();
+    for (const [p, hex] of v) vert(p, n, hex);
   };
+  const up = i => [inner[i][0], 0, inner[i][1]];
   for (let i = 1; i < 7; i++) {
-    for (const k of [0, i + 1, i]) vert(inner[k], 0, [0, 1, 0], top);
-    for (const k of [0, i, i + 1]) vert(outer[k], -height, [0, -1, 0], side);
+    for (const k of [0, i + 1, i]) vert(up(k), [0, 1, 0], top);
+    for (const k of [0, i, i + 1]) vert([outer[k][0], -height, outer[k][2]], [0, -1, 0], side);
   }
   for (let i = 0; i < 8; i++) {
-    const j = (i + 1) % 8;
-    // one outward normal per face keeps the sides flat; the bevel rolls from nearly up to nearly out
-    const mid = [outer[i][0] + outer[j][0], outer[i][1] + outer[j][1]];
-    const a = out(mid, .35), b = out(mid, 1.15), s = out(mid, Math.PI / 2);
-    const I = [inner[i], 0, a, edge], J = [inner[j], 0, a, edge];
-    const O = [outer[i], -bevel, b, edge], P = [outer[j], -bevel, b, edge];
-    for (const v of [I, J, P, I, P, O]) vert(...v);
-    const T = [outer[i], -bevel, s, side], U = [outer[j], -bevel, s, side];
-    const B = [outer[i], -height, s, side], C = [outer[j], -height, s, side];
-    for (const v of [T, U, C, T, C, B]) vert(...v);
+    const j = (i + 1) % 8, O = outer[i], P = outer[j];
+    facet([up(i), lip], [up(j), lip], [P, edge]);
+    facet([up(i), lip], [P, edge], [O, edge]);
+    const x = O[0] + P[0], z = O[2] + P[2], l = Math.hypot(x, z), s = [x / l, 0, z / l];
+    const B = [O[0], -height, O[2]], C = [P[0], -height, P[2]];
+    for (const p of [O, P, C, O, C, B]) vert(p, s, side);
   }
   return toGeometry(pos, nor, col);
 }
 
-export const tileGeometry = once(() =>
-  slab({ size: .92, cut: .11, bevel: .075, height: .55, top: '#2d4654', edge: '#466777', side: '#14242e' }));
+export const tileGeometry = once(() => slab({ size: .92, cut: .11, bevel: .075, height: .55,
+  top: '#2d4654', lip: '#537888', edge: '#3d5c6c', side: '#14242e',
+  chip: [[1], [.82], [1.3, .015], [1], [1.22, .012], [.8], [1.08], [1.32, .017]] }));
 
 export const ledgeGeometry = once(() =>
-  slab({ size: .94, cut: .07, bevel: .035, height: .14, top: '#172731', edge: '#294250', side: '#0d171e' }));
+  slab({ size: .94, cut: .07, bevel: .035, height: .14, top: '#172731', lip: '#2f4a59', edge: '#243b47', side: '#0d171e' }));
 
 // Centred on its own origin; horns reach radius 0.38, so lift it about 0.25 above what it sits on.
 export const mineGeometry = once(() => {
   const CORAL = '#ff6b4a', BODY = '#35464f', STEEL = '#869ca8';
-  const parts = [[new THREE.SphereGeometry(.265, 16, 10), BODY]];
+  const IRON = '#2a373f';
+  // twenty-sided times four: flat plates that each catch the light, every third one a shade darker
+  const hull = new THREE.IcosahedronGeometry(.265, 1), parts = [];
+  const plates = hull.attributes.position.array;
+  for (const [hex, keep] of [[BODY, i => i % 3], [IRON, i => !(i % 3)]]) {
+    const some = [], nor = [];
+    for (let i = 0; i < 80; i++) if (keep(i)) {
+      some.push(...plates.slice(i * 9, i * 9 + 9));
+      nor.push(...hull.attributes.normal.array.slice(i * 9, i * 9 + 9));
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(some, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    parts.push([g, hex]);
+  }
+  hull.dispose();
+  // the welded seam round its waist
+  parts.push([new THREE.TorusGeometry(.262, .02, 3, 14), STEEL, [0, 0, 0], [Math.PI / 2, 0, 0]]);
   for (let i = 0; i < 8; i++) {
     const a = i * Math.PI / 4, c = Math.cos(a), s = Math.sin(a);
     const at = (r, y = 0) => [c * r, y, s * r];
     // the four straight horns are longer than the diagonals, like the classic icon
-    const tip = i % 2 ? .355 : .385;
-    parts.push(rod(at(.22), at(tip - .07), .084, .07, 6, STEEL, true));
-    parts.push(rod(at(tip - .075), at(tip), .078, .062, 6, CORAL));
+    const tip = i % 2 ? .35 : .385;
+    parts.push(rod(at(.23), at(.285), .082, .074, 6, STEEL));
+    parts.push(rod(at(.28), at(tip), .07, .046, 6, CORAL));
   }
-  parts.push(rod([0, .22, 0], [0, .3, 0], .12, .095, 10, STEEL));
-  parts.push(rod([0, .29, 0], [0, .335, 0], .072, .052, 10, CORAL));
+  parts.push(rod([0, .22, 0], [0, .29, 0], .125, .1, 8, STEEL));
+  parts.push(rod([0, .28, 0], [0, .325, 0], .07, .048, 8, CORAL));
+  // the mooring chain, torn off and trailing from under the lower side
+  [[.075, -.17, .235], [.11, -.19, .285], [.16, -.2, .315]].forEach((p, i) =>
+    parts.push([new THREE.TorusGeometry(.038, .013, 3, 6), STEEL, p, [i % 2 ? .25 : Math.PI / 2, 0, -.7]]));
   // painted glint, upper left as seen from above
-  parts.push([new THREE.OctahedronGeometry(.048, 1), '#eaf3f4', [-.13, .232, -.12], [0, 0, 0], [1, .45, 1]]);
+  parts.push([new THREE.OctahedronGeometry(.048, 0), '#eaf3f4', [-.13, .232, -.12], [0, 0, 0], [1, .45, 1]]);
   return bake(parts);
 });
 
@@ -169,6 +193,51 @@ function plate(outline, y, depth) {
 const box = (w, h, d, at, rot) => [new THREE.BoxGeometry(w, h, d), '#000000', at, rot];
 const beam = (a, b, r, sides = 4) => rod(a, b, r, r, sides, '#000000', true);
 
+// a tapering limb through the points
+const limb = (pts, r0, r1, sides = 4) => pts.slice(1).map((b, i) => {
+  const r = k => r0 + (r1 - r0) * k / (pts.length - 1);
+  return rod(pts[i], b, r(i), r(i + 1), sides, '#000000', true);
+});
+
+// one piece of scenery for each depth, to make the place
+// boulders and two sea fans, for the wreck in the shallows to have run onto
+const reef = () => [
+  ...[[-7.6, 2.6, 1.5], [-6.2, 3.9, 1], [-8.8, 3.8, .8], [-4.6, 3.5, .6], [6.8, -2.8, 1.3], [8.2, -1.8, .9], [5.4, -3.5, .7], [8.4, -3.6, .5], [.2, 4.2, .9], [1.6, 4.9, .55]]
+    .map(([x, z, r], i) => [new THREE.IcosahedronGeometry(r, 0), '#000000', [x, r * .5 - 1.4, z], [i, i * 2.1, i * .7], [1.25, .7, 1]]),
+  ...[[-7, 1.6, 1], [7.4, -4, -1]].flatMap(([x, z, s]) => [-1.1, -.55, 0, .55, 1.1].flatMap(a =>
+    limb([[x, -.4, z], [x + Math.sin(a) * 1.2, 0, z - s * Math.cos(a) * 1.1], [x + Math.sin(a * 1.3) * 2.2, .3, z - s * Math.cos(a) * 2]], .2, .07, 3))),
+];
+
+// the keel and ribs of a wooden hull that has lost its planks
+const ribs = (cx, y, cz) => [
+  box(9.4, .35, .5, [cx, y, cz]),
+  ...Array.from({ length: 7 }, (_, i) => {
+    const x = cx - 4 + i * 1.3, w = 2.5 - Math.abs(i - 3) * .28;
+    return [-1, 1].flatMap(s => (i === 4 && s > 0) || (i === 1 && s < 0) ? [] : // two have broken away
+      limb([[x, y, cz], [x, y + .2, cz + s * w * .7], [x + .1, y + 1, cz + s * w], [x + .2, y + 2.1, cz + s * w * .85]], .26, .1, 4));
+  }).flat(),
+  box(.35, 2.4, .5, [cx + 4.9, y + 1, cz], [0, 0, -.35]),
+];
+
+// a great anchor and the run of its chain
+const anchor = (x, y, z) => [
+  box(4.6, .4, .5, [x, y, z]), box(.4, .4, 3, [x - 1.8, y + .1, z]),
+  [new THREE.TorusGeometry(.55, .16, 4, 10), '#000000', [x - 2.8, y, z], [Math.PI / 2, 0, 0]],
+  ...[-1, 1].flatMap(s => [
+    ...limb([[x + 2.2, y, z], [x + 1.9, y, z + s * 1.2], [x + .8, y, z + s * 2]], .36, .2, 4),
+    plate([[x + 1.5, z + s * 1.7], [x - .2, z + s * 2.2], [x + .9, z + s * 2.7]], y + .15, .3),
+  ]),
+  ...Array.from({ length: 9 }, (_, i) => [new THREE.TorusGeometry(.34, .1, 3, 6), '#000000',
+    [x - 3.5 - i * .55, y - .1, z + Math.sin(i * .55) * 1.6], [i % 2 ? .35 : Math.PI / 2, 0, -Math.cos(i * .55) * .8]]),
+];
+
+// thin stone needles round the ruins, a few with something alight at the foot
+const spires = () => [
+  ...[[-10.2, -1, 3.2, .8], [-9.3, .4, 2, .55], [-11.1, .5, 1.6, .5], [-9.6, -2.4, 1.3, .4], [10.6, 4.4, 2.6, .7], [11.4, 3.2, 1.5, .45], [-2.4, -6.4, 1.8, .55], [-1.3, -6.9, 1.1, .4]]
+    .map(([x, z, h, r], i) => rod([x, -.6, z], [x + (i % 3 - 1) * .4, h * .65, z + (i % 2 - .5) * .5], r, 0, 5, '#000000')),
+  ...[[-9.5, -.3], [-10.7, -1.9], [10.8, 3.8], [-1.9, -6]].map(([x, z]) => orb(.2, [x, -.2, z], '#8fe3cc', .7)),
+];
+
 function mooredMines() {
   const parts = [];
   for (const [x, y, z, r] of [[-3.6, 0, 1.4, 1.35], [1.2, .8, -2.4, 1.7], [4.2, -.6, 2.6, 1.05]]) {
@@ -228,6 +297,7 @@ function wreck(lamps) {
   // in the abyss things have grown along the rails, and they shine
   if (lamps) for (const [x, z] of [[5.6, .8], [4.4, 1.35], [3.2, 1.45], [2, 1.55], [-1, 2], [-2.2, 1.9], [-3.4, 1.75], [-4.6, 1.55], [5.6, -.8], [4.4, -1.3], [3.2, -1.4], [2, -1.5]])
     parts.push(orb(.17, [x, x > 0 ? .1 : -.2, z], '#8fe3cc', .8));
+  parts.push(...(lamps ? anchor(9.5, -.8, 3.4) : reef()));
   return shade(bake(parts));
 }
 
@@ -263,11 +333,6 @@ function sunkenBridge() {
 
 const orb = (r, at, hex, glow = 0, scale) => [new THREE.IcosahedronGeometry(r, glow && r < .4 ? 0 : 1), hex, at, undefined, scale, glow];
 const lamp = (w, h, d, at, hex, glow, rot) => [new THREE.BoxGeometry(w, h, d), hex, at, rot, undefined, glow];
-// a tapering limb through the points
-const limb = (pts, r0, r1, sides = 4) => pts.slice(1).map((b, i) => {
-  const r = k => r0 + (r1 - r0) * k / (pts.length - 1);
-  return rod(pts[i], b, r(i), r(i + 1), sides, '#000000', true);
-});
 const wave = (n, fn) => Array.from({ length: n + 1 }, (_, i) => fn(i / n));
 const centred = parts => { const g = bake(parts); g.center(); return shade(g); };
 
@@ -306,6 +371,8 @@ function streetcar() {
   parts.push(box(.2, .1, 2.6, top));
   for (const z of [-.95, .95]) parts.push(box(19, .14, .18, [.6, -1.15, z]));
   for (let x = -8.4; x <= 10; x += 1.15) if (Math.abs(x) > 7) parts.push(box(.3, .1, 2.7, [x, -1.25, 0]));
+  // the ribs of an older wreck beside the line
+  parts.push(...ribs(-2, -1.3, 5.6));
   // wider than life, or it reads as a stick from far above
   return shade(bake(parts).scale(1, 1, 1.35).center());
 }
@@ -440,6 +507,7 @@ function arches() {
     parts.push(orb(.3, [x, .65, z], '#8fe3cc', .9));
   }
   for (let i = 0; i < 9; i++) parts.push(orb(.13, [-7 + i * 1.7, -.3, 5.6 + Math.sin(i * 2) * .5], '#8fe3cc', .5));
+  parts.push(...spires());
   return centred(parts);
 }
 

@@ -2,22 +2,34 @@
 :root {
   color-scheme: dark;
   /* water, back to front */
-  --abyss: #060b0f; --deep: #0c151b; --surface: #15222b; --raised: #1f323e; --pressed: #0f1a21; --scrim: rgb(6 11 15 / .72);
-  --stroke: #2b414d; --stroke-strong: #5f7f8f;
-  --text: #eaf3f4; --text-2: #a9bfc7; --text-3: #839ba5;
+  --abyss: #060b0f; --deep: #0c151b; --surface: #15222b; --raised: #223844; --pressed: #0b141a; --scrim: rgb(6 11 15 / .78);
+  --stroke: #324b58; --stroke-strong: #5f7f8f;
+  --text: #eaf3f4; --text-2: #b1c6cd; --text-3: #8aa2ac;
   --action: #eaf3f4; --action-hover: #ffffff; --on-action: #0c151b;
   --mine: #ff6b4a;   /* mines, explosions, errors. Nothing else. */
   --clear: #7fe0b8;  /* progress, cleared, success */
   /* digits, same hue order as the original game so regulars read them at a glance */
   --n1: #7cc4ff; --n2: #7fe0b8; --n3: #ff86a8; --n4: #b9a2ff; --n5: #ffc46b; --n6: #6fe3e8; --n7: #f3f7f8; --n8: #a9b8bf;
+
+  /* stone: everything you press or read is cut from the board's own tiles, lit from the upper left.
+     Goes in `background`, with background-blend-mode: soft-light for the grain (a small grey relief, at the end of this file) */
+  --stone: var(--grain) 0 0 / 160px, linear-gradient(150deg, #3b5665, #294250 38%, #1d303b);
+  --stone-low: linear-gradient(150deg, #22343f, #17252e 55%, #111c23);   /* the same stone, lying deeper: smooth, because people read on it */
+  --stone-pale: var(--grain) 0 0 / 160px, linear-gradient(150deg, #fdfefe, #e8f0f2 42%, #c6d5da);     /* the one thing to do */
+  --light: 214 238 245; --dark: 3 7 10;                                   /* for rgb(var(--light) / x) */
+  --lit: inset 2px 2px 0 rgb(150 196 212 / .34), inset -2px -2px 0 rgb(var(--dark) / .3);
+  --lit-low: inset 1px 1px 0 rgb(150 196 212 / .24), inset -1px -1px 0 rgb(var(--dark) / .4);
+  --sunk: inset 2px 3px 7px rgb(var(--dark) / .75), inset -1px -1px 0 rgb(var(--light) / .1);
+
   --font-display: 'Unbounded', 'Onest', system-ui, sans-serif;
   --font-body: 'Onest', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --fs-display: clamp(2.25rem, 1.4rem + 4vw, 4.25rem); --fs-title: 1.5rem; --fs-body: 1rem; --fs-label: .875rem;
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 40px;
-  --r-1: 8px; --r-2: 14px; --r-3: 22px; --r-pill: 999px;
-  /* raised things get a lit top edge, not just a shadow */
-  --lift-1: inset 0 1px 0 rgb(234 243 244 / .08), 0 2px 6px rgb(0 0 0 / .35);
-  --lift-2: inset 0 1px 0 rgb(234 243 244 / .1), 0 14px 40px rgb(0 0 0 / .5);
+  --r-1: 8px; --r-2: 11px; --r-3: 20px; --r-pill: 999px;
+  /* raised things get a lit edge on the upper left, not just a shadow */
+  --lift-1: var(--lit), 2px 4px 10px rgb(var(--dark) / .5);
+  --lift-2: var(--lit), 8px 22px 48px rgb(var(--dark) / .7);
   --dur-1: 120ms; --dur-2: 240ms; --dur-3: 480ms; --stagger: 40ms;
   --ease-out: cubic-bezier(.16, 1, .3, 1); --ease-spring: cubic-bezier(.34, 1.4, .64, 1); --ease-sink: cubic-bezier(.5, 0, .9, .4);
+  --grain: url(data:image/webp;base64,UklGRm4EAABXRUJQVlA4WAoAAAAgAAAAnwAAnwAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDgggAIAAJASAJ0BKqAAoAA/AXqyVCstr6QldLt58CAJaWx7mGSFfGOGiNsOBEso1F68MysfM364Pe5vfPdDdfc2pRa3SyLDUGE5402bNdx/MeP2lGgj7+8PvTJW9j3WX9RDyT3KOOw0Vk+hnnyY4RJokHIqDcIyaRQ1FcSCvzdBupKIFABpXGkNavupXVpogCk9+SJwB29lJjHLdrfiJBf8gAAAjFXANPJZAVJDe03oMFrfAGdx2wNnjVzseLqe9cL0gxSwwvBs+FCOOMkI+H/lYMooAJl3P5uRayRt3pIqhI94R0yB44iHyO/qTLtSos6uTqJ6DPIxNtMFBihVYvJKkjYaLJbTx4Di+m6z2mwV/LXihVT6r8NAUS7sdjBXztaL9YKhHH5csCGz6E7Pg3zOf+iDDSeJ7u1oMggZkJzbm4mFA+JeUt6BG/jbXdzr84Vd7lMowqYomvJcSyVuDCs+kbdAEdCto1m6ZFK8+GCO59MDCNdXXxBml50S3XsgRWAP9zRT1O4b83L75AFUKq4EvmZAxW2Rx9bKDrxrpRxHjlrmyA04lS13mKK/Ueh6aHiXbismSqAw3KqtndYXWiP8LH3UJOlBY5maN8JCcL6gBZsDM4+GeGn0t8DB7puSXiIOaQ2jaTg9QptBs5NoOkhShkKsusJ1x0L+/3SUcnSOeMEiObPjVOcgjFe1ReGxgjhCxzPMH08ntW3Wl+puTwSysp4B8DhGsVFtHBjh55g/qTiQpFtRxczntWUO/ILkBplEgVra56xjKtwypF9BTaqYZiMAC7W5UBZn0ziJjEVhe3aKMjm3fVIK94YlEfZCc69bK+yI6QGY5rFCNSq6kDBQHmQAAAA=);
 }

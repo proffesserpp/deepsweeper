@@ -11,7 +11,7 @@ const LIMITS = {
   open: 0.09, flag: 0.2, unflag: 0.2, nope: 0.3, boom: 1.4, rise: 0.9, tick: 0.2, go: 0.6,
   lead: 0.6, close: 0.6, clear: 1.0, win: 1.6, lose: 1.0, click: 0.1, join: 0.5,
   dive: 2.0, say: 0.12, best: 0.8, matchpoint: 0.6, award: 0.4, back: 0.5,
-  handover: 0.7, ghost: 1.0,
+  handover: 0.7, ghost: 1.0, glide: 0.55, pulse: 0.4,
 };
 const NAMES = Object.keys(LIMITS);
 const failures = [];
@@ -328,6 +328,15 @@ data.sightings.forEach((s, i) => {
 check(data.sightings.slice(0, 4).every(s => s.len < data.sightings[4].len), 'sighting 5 is the longest');
 check(new Set(data.sightings.map(s => `${s.peak.toFixed(5)} ${s.len.toFixed(3)}`)).size === 5, 'each sighting has its own voice');
 check(NAMES.every(n => n === 'boom' || data.sounds[n].peak < data.sounds.boom.peak), 'boom is the loudest sound');
+// Round 5 (ROUND5.md section G). The boom peak before round 5 was 0.406.
+const BOOM_PEAK_BEFORE = 0.406;
+const boom = data.sounds.boom;
+check(Math.abs(boom.peak - BOOM_PEAK_BEFORE) <= BOOM_PEAK_BEFORE * 0.05, `boom peak within 5% of ${BOOM_PEAK_BEFORE}: ${boom.peak.toFixed(3)}`);
+check(boom.len >= 1.0 && boom.len <= 1.3, `boom tail about 1.2 s audible: ${boom.len.toFixed(3)}s`);
+check(boom.start + boom.len < 1.5, `boom is silent before 'rise' starts 1.5 s later (audible end ${(boom.start + boom.len).toFixed(3)}s)`);
+check(data.sounds.glide.peak < data.sounds.click.peak, `glide is quieter than click: ${data.sounds.glide.peak.toFixed(3)} vs ${data.sounds.click.peak.toFixed(3)}`);
+check(data.sounds.glide.len >= 0.3 && data.sounds.glide.len <= 0.5, `glide lasts about 0.5 s: ${data.sounds.glide.len.toFixed(3)}s`);
+check(data.sounds.pulse.peak >= 0.02 && data.sounds.pulse.peak <= 0.6 * data.sounds.tick.peak, `pulse is audible but under tick: ${data.sounds.pulse.peak.toFixed(3)} vs tick ${data.sounds.tick.peak.toFixed(3)}`);
 check(['handover', 'ghost'].every(n => data.sounds[n].peak < data.sounds.win.peak), `handover and ghost are never louder than win (${data.sounds.handover.peak.toFixed(3)}, ${data.sounds.ghost.peak.toFixed(3)} vs ${data.sounds.win.peak.toFixed(3)})`);
 const openPeaks = data.open.map(s => s.peak);
 const openRms1 = data.open.reduce((a, s) => a + s.rms, 0) / data.open.length;

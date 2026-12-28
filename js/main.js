@@ -34,6 +34,29 @@ const ordinal = (n) => n + (['st', 'nd', 'rd'][n - 1] ?? 'th');
 const text = (sel, value) => { const e = $(sel); if (e.textContent !== String(value)) e.textContent = value; };
 // restart a CSS animation
 const replay = (e, cls) => { e.classList.remove(cls); void e.offsetWidth; e.classList.add(cls); };
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+// Numbers run to their new value; frame() moves them on. words(n) is what stands there.
+const rolls = new Map(), shownIn = new WeakMap();
+function roll(e, to, words, ms = 360, from = shownIn.get(e) ?? to) {
+  if (rolls.get(e)?.to === to) return;
+  if (from === to || calm.matches || document.hidden) {
+    rolls.delete(e);
+    shownIn.set(e, to);
+    if (e.textContent !== words(to)) e.textContent = words(to);
+  } else {
+    e.textContent = words(from);
+    rolls.set(e, { from, to, words, ms, at: performance.now() });
+  }
+}
+function runRolls() {
+  for (const [e, r] of rolls) {
+    const k = Math.min(1, (performance.now() - r.at) / r.ms), n = Math.round(r.from + (r.to - r.from) * (1 - (1 - k) ** 3)), line = r.words(n);
+    shownIn.set(e, n);
+    if (e.textContent !== line) e.textContent = line;
+    if (k === 1 || !e.isConnected) rolls.delete(e);
+  }
+}
 
 const audio = createAudio();
 let store;
@@ -80,27 +103,43 @@ const depthName = () => `${DEPTHS[depth - 1].name}, ${DEPTHS[depth - 1].metres.t
 function measure() {
   const ins = { top: 0, right: 0, bottom: 0, left: 0 };
   for (const e of $$('[data-inset]')) {
-    if (!e.getClientRects().length) continue;
-    const edge = getComputedStyle(e).getPropertyValue('--edge').trim();
+    if (e.closest('[hidden]') || !e.getClientRects().length) continue; // a screen on its way out no longer counts
+    const css = getComputedStyle(e), edge = css.getPropertyValue('--edge').trim();
     // offset* ignores the entrance animations' transforms
     const fixed = e.classList.contains('screen');
     const r = fixed ? { left: e.offsetLeft, top: e.offsetTop, right: e.offsetLeft + e.offsetWidth, bottom: e.offsetTop + e.offsetHeight } : e.getBoundingClientRect();
     const covered = { top: r.bottom, left: r.right, right: innerWidth - r.left, bottom: innerHeight - r.top }[edge];
-    if (covered !== undefined) ins[edge] = Math.max(ins[edge], covered);
+    // --bleed: the outer part of a panel, where it is only water over the board
+    if (covered !== undefined) ins[edge] = Math.max(ins[edge], covered - (fixed && edge === 'left' ? parseFloat(css.paddingRight) - 24 : 0));
   }
   // phone menu and lobby: let the demo board run under the sheet so it stays big
   const name = document.body.dataset.screen;
   if (ins.bottom > innerHeight / 2 && (name === 'menu' || name === 'lobby')) { ins.top -= 150; ins.bottom -= 150; }
-  $('#stage').style.inset = `${ins.top}px ${ins.right}px ${ins.bottom}px ${ins.left}px`;
+  const stage = $('#stage').style;
+  stage.inset = `${ins.top}px ${ins.right}px ${ins.bottom}px ${ins.left}px`;
+  stage.setProperty('--w', `${innerWidth - ins.left - ins.right}px`);
+  stage.setProperty('--h', `${innerHeight - ins.top - ins.bottom}px`);
+  stage.setProperty('--t', `${ins.top}px`);
   renderer?.resize(ins);
   if (L) paintRivals(true);
 }
 const sizes = new ResizeObserver(measure);
 for (const e of [document.documentElement, ...$$('[data-inset]')]) sizes.observe(e);
 
+// Where the camera is on the one long dive: menu, lobby, race, over, podium.
+let place = 'menu';
+function scene(name, flag) {
+  place = name;
+  renderer?.setScene?.(name, { flag: flag ?? rosterFlag() });
+}
+
+const LEVEL = { podium: 0, menu: 1, lobby: 2, race: 3 }; // how deep a screen lies: the change moves that way
 function setScreen(name) {
-  if (document.body.dataset.screen === name) return;
+  const from = document.body.dataset.screen;
+  if (from === name) return;
   document.body.dataset.screen = name;
+  document.body.style.setProperty('--dir', LEVEL[name] < LEVEL[from] ? -1 : 1);
+  if (name !== 'race') { scene(name); audio.play('glide'); } // a race has its own camera (newRace) and its own dive
   $('#qrDialog').close();
   stopReplays();
   const id = name === 'race' ? 'hud' : name;
@@ -240,6 +279,7 @@ const rendererReady = import('./render.js').then(({ createRenderer }) => {
     },
   });
   renderer.setDepth(depth, { dive: false });
+  scene(place);
   input.setEnabled(document.body.dataset.screen === 'race');
   document.body.classList.add('ready');
   if (L?.field) renderer.setBoard(L.board, L.field, { flag: rosterFlag(), rise: true });
@@ -293,6 +333,7 @@ function newRace(v) {
   document.body.classList.toggle('watching', !mine);
   if (!mine && $('#mode').contains(document.activeElement)) canvas.focus({ preventScroll: true });
   $('#result').hidden = true;
+  scene('race');
   $('#callout').textContent = '';
   const me = r.runners.find((x) => x.id === myId());
   if (!me) text('#mines', SIZES[v.size].mines);
@@ -348,7 +389,8 @@ function play(type, i) {
   if (!L?.field || view?.race?.phase !== 'go' || L.boomAt || L.ms) return;
   const events = act(L.board, L.field, type, i);
   for (const ev of events) {
-    renderer?.onEvent(ev, L.field);
+    // the clear that wins the match is the bigger one
+    renderer?.onEvent(ev.type === 'clear' ? { ...ev, big: view.roster.find((p) => p.id === myId())?.wins === WINS - 1 } : ev, L.field);
     if (ev.type === 'open') {
       const now = performance.now();
       if (mode === 'daily') daily.tape?.open(L.k, ev.cells, Math.round(now - L.goAt));
@@ -391,7 +433,8 @@ function play(type, i) {
 
 function updateMine() {
   if (!L?.field) return;
-  text('#mines', SIZES[view.size].mines - L.field.flags.reduce((a, b) => a + b, 0));
+  const left = String(SIZES[view.size].mines - L.field.flags.reduce((a, b) => a + b, 0));
+  if ($('#mines').textContent !== left) { $('#mines').textContent = left; replay($('#mines'), 'bump'); }
   if (Number($('#tries').textContent) !== L.k) { $('#tries').textContent = L.k; if (L.k > 1) replay($('#tries'), 'bump'); else $('#tries').classList.remove('bump'); }
   $('#mine-progress i').style.transform = `scaleX(${L.ms ? 1 : progress(L.board, L.field.open)})`;
   if (online() && !L.boomAt) {
@@ -407,12 +450,11 @@ const report = () => ({
 
 function big(message, cls = '', ms = 0, sub = '') {
   const b = $('#big');
-  b.textContent = message;
-  if (sub) b.append(el('small', '', sub));
+  b.replaceChildren(...(message ? [el('span', '', message)] : []), ...(sub ? [el('small', '', sub)] : []));
   b.className = cls;
   if (message) replay(b, 'in');
   clearTimeout(big.t);
-  if (ms) big.t = setTimeout(() => { b.textContent = ''; }, ms);
+  if (ms) big.t = setTimeout(() => { b.replaceChildren(); }, ms);
 }
 
 function say(line) {
@@ -480,7 +522,7 @@ function buildRivals(v) {
       li.addEventListener('click', choose);
       li.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
     }
-    return [r.id, { li, map, pct, pips, open: null, k: 1 }];
+    return [r.id, { li, map, pct, pips, open: null, k: 1, at: 0 }];
   }));
   $('#rivals').replaceChildren(...[...L.cards.values()].map((c) => c.li));
 }
@@ -514,25 +556,45 @@ function updateRivals(v) {
   if (me) {
     // my own numbers are fresher than the referee's
     const mine = L.ms ? 1e9 - L.ms : Math.floor(progress(L.board, L.field.open) * 100);
-    text('#place', ordinal(1 + order.filter((r) => r.id !== me.id && score(r) > mine).length));
+    const at = 1 + order.filter((r) => r.id !== me.id && score(r) > mine).length, was = L.place;
+    text('#place', ordinal(at));
+    if (was && was !== at) { $('#place').classList.remove('gain', 'loss'); replay($('#place'), at < was ? 'gain' : 'loss'); }
+    L.place = at;
   } else { text('#place', '-'); watch(v); }
+  const slide = reorder(runners, order), front = order.find((r) => r.id !== myId()); // the one to beat
   for (const r of runners) {
     const c = L.cards.get(r.id);
     if (!c) continue;
     paint(c, r.open);
     const who = v.roster.find((x) => x.id === r.id);
     const label = who?.away ? 'Away' : r.gone ? 'Left' : r.ms ? 'Done' : `${r.pct}%`;
-    if (c.pct.textContent !== label) c.pct.textContent = label;
-    c.li.classList.toggle('lead', order[0]?.id === r.id && r.pct > 10);
+    if (label.endsWith('%')) roll(c.pct, r.pct, percent);
+    else { rolls.delete(c.pct); if (c.pct.textContent !== label) c.pct.textContent = label; }
+    if (c.p !== r.pct) c.li.style.setProperty('--p', (c.p = r.pct) / 100);
+    c.li.classList.toggle('lead', front === r && r.pct > 10);
     c.li.classList.toggle('hot', !r.gone && !r.ms && r.pct >= 90 && v.race.phase === 'go');
     c.li.classList.toggle('gone', r.gone);
-    c.li.style.order = order.indexOf(r) + 1 || MAX_PLAYERS + 1;
     if (r.k > c.k) { replay(c.li, 'boom'); setTimeout(() => c.li.classList.remove('boom'), 700); }
     c.k = r.k;
     c.li.classList.toggle('away', !!who?.away);
     const wins = who?.wins ?? 0;
     [...c.pips.children].forEach((pip, i) => pip.classList.toggle('won', i < wins));
   }
+  slide?.();
+}
+const percent = (n) => `${n}%`;
+
+// The cards stand in race order. When it changes they swim to their new places from wherever they are.
+function reorder(runners, order) {
+  const cards = [];
+  for (const r of runners) { const c = L.cards.get(r.id); if (c) cards.push([c, order.indexOf(r) + 1 || MAX_PLAYERS + 1]); }
+  if (cards.every(([c, at]) => c.at === at)) return;
+  const from = calm.matches || cards.some(([c]) => !c.at) ? null : cards.map(([c]) => c.li.getBoundingClientRect());
+  for (const [c, at] of cards) c.li.style.order = c.at = at;
+  return from && (() => cards.forEach(([{ li }], n) => {
+    const to = li.getBoundingClientRect(), x = from[n].left - to.left, y = from[n].top - to.top;
+    if (x || y) li.animate([{ transform: `translate(${x}px, ${y}px)`, zIndex: y > 0 || x > 0 ? 1 : 0 }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.16, 1, .3, 1)' });
+  }));
 }
 
 // Not in this race: show one rival's real board, the leader's unless I tapped somebody.
@@ -579,14 +641,17 @@ function showResult(v) {
   let line = w.ms ? `${won ? 'You' : nameOf(w.id)} cleared it in ${clock(w.ms)}.` : '';
   if (won && second) line += second.ms ? ` ${nameOf(second.id)} was ${secs(second.ms - w.ms)} behind.` : ` ${nameOf(second.id)} was only at ${second.pct}%.`;
   else if (me && !won) line += me.ms ? ` You were ${secs(me.ms - w.ms)} behind.` : ` You were at ${me.pct}%.`;
-  $('#resFlag').src = flagImage(v.roster.find((p) => p.id === w.id)?.flag ?? FLAGS[0].id, 96);
+  const flag = v.roster.find((p) => p.id === w.id)?.flag ?? FLAGS[0].id;
+  $('#resFlag').src = flagImage(flag, 192);
   $('#resTitle').textContent = won ? 'You take the race' : `${nameOf(w.id)} takes the race`;
   $('#resText').textContent = line.trim();
   $('#result').hidden = false;
+  scene('over', flag);
+  if (w.ms) roll($('#resTime'), w.ms, clock, 700, 0); else $('#resTime').textContent = '';
   $('#resChart').replaceChildren();
   recap.chart($('#resChart'), { roster: v.roster, me: myId() });
   drawLesson($('#resCoach'), L.lesson);
-  replayResult(w.id);
+  replayResult(w.id, flag);
   $('#live').textContent = `${$('#resTitle').textContent}. ${line}`;
   big('');
 }
@@ -602,18 +667,20 @@ function stopReplays() {
 async function playInto(box, run) {
   const m = await replayModule();
   if (!m || box.hidden) return;
-  replays.push(m.playRun(box.firstElementChild, run, { still: matchMedia('(prefers-reduced-motion: reduce)').matches }));
+  replays.push(m.playRun(box.querySelector('canvas'), run, { still: calm.matches }));
 }
 
 // Only where it pushes nothing off the card: the replay goes before the chart does.
-function replayResult(id) {
+function replayResult(id, flag) {
   stopReplays();
-  const run = recorder?.run(id), box = $('#resReplay'), card = $('#result');
+  const run = recorder?.run(id), box = $('#resReplay'), card = $('#result'), last = $('#resNext');
   if (!run) return;
-  box.firstElementChild.style.height = '';
+  Object.assign(box.querySelector('canvas').style, { height: '', aspectRatio: `${SIZES[run.size].w} / ${SIZES[run.size].h}` }); // its true height before the check below
+  box.querySelector('img').src = flagImage(flag, 96);
   box.hidden = false;
-  if (card.scrollHeight > card.clientHeight + 1) box.hidden = true;
-  else playInto(box, run);
+  // not scrollHeight: that counts the entrance animation too
+  if (last.offsetTop + last.offsetHeight > card.clientHeight) box.hidden = true;
+  else playInto(box, { ...run, flag });
 }
 
 let podiumKey = '';
@@ -630,20 +697,24 @@ function showPodium(v, entering) {
   const wins = (p) => p.wins === 1 ? 'win' : 'wins';
   $('#winTitle').textContent = champ.id === myId() ? 'You take the match' : `${champ.name} takes the match`;
   $('#steps').replaceChildren(...ranked.slice(0, 3).map((p, i) => {
-    const li = el('li', `p${i + 1}`), step = el('div', '', p.wins);
+    const li = el('li', `p${i + 1}`), step = el('div'), won = el('span', 'won'), n = el('span', '', p.wins);
     li.style.setProperty('--i', 2 - i);
     li.dataset.who = p.id;
-    step.append(el('small', '', wins(p)));
+    won.append(n, el('small', '', wins(p)));
+    step.append(won);
+    if (entering) roll(n, p.wins, String, 900, 0);
     li.classList.toggle('away', !!p.away);
     li.append(badge(p.flag), el('b', '', p.name));
     if (p.away) li.append(el('small', 'aw-l', 'Away'));
     const a = awards.get(p.id);
-    if (a) li.append(el('small', 'aw-t', a.title), el('small', 'aw-l', a.line));
+    if (a) step.append(el('small', 'aw-t', a.title), el('small', 'aw-l', a.line)); // cut into the front of the stone
     li.append(step);
     return li;
   }));
+  $('#steps').classList.toggle('set', !entering); // they rise once, not each time somebody leaves
   $('#rest').replaceChildren(...ranked.slice(3).map((p) => {
     const li = el('li', p.away ? 'away' : '', `${p.name}, ${p.wins} ${wins(p)}${p.away ? ', away' : ''}`), a = awards.get(p.id);
+    li.prepend(badge(p.flag));
     if (a) li.append(el('small', '', `${a.title}. ${a.line}`));
     li.dataset.who = p.id;
     return li;
@@ -680,9 +751,13 @@ function renderLobby(v) {
   }
   $('#count').textContent = `Racers, ${v.roster.length} of ${MAX_PLAYERS}`;
   const focused = document.activeElement?.dataset?.bot;
+  const here = new Set([...$$('#roster li')].map((li) => li.dataset.who)); // only who is new comes swimming in
+  if (document.body.dataset.screen !== 'lobby') here.clear();
   $('#roster').replaceChildren(...v.roster.map((p, i) => {
     const li = el('li'), who = el('span', 'who'), you = p.id === myId();
     li.dataset.who = p.id;
+    li.classList.toggle('new', !here.has(p.id));
+    li.style.setProperty('--i', here.size ? 0 : i);
     const role = p.bot !== null ? 'Bot' : online && i === 0 ? (you ? 'You, hosting' : 'Host') : you ? 'You' : 'Friend';
     li.classList.toggle('away', !!p.away);
     who.append(el('b', '', p.name), el('small', '', p.away ? 'Away' : role));
@@ -964,7 +1039,11 @@ function onView(v) {
   } else if (v.screen === 'podium') {
     const entering = document.body.dataset.screen !== 'podium';
     showPodium(v, entering);
-    if (entering) setScreen('podium');
+    if (entering) {
+      setScreen('podium');
+      const champ = v.roster.reduce((a, b) => (b.wins > a.wins ? b : a));
+      renderer?.celebrate?.({ flag: champ.flag });
+    }
   } else if (v.race) {
     setScreen('race');
     const r = v.race;
@@ -981,10 +1060,10 @@ function onView(v) {
     setHeat(r.phase === 'go' ? clamp((front - 60) / 40, 0, 1) : 0);
     if (r.phase === 'countdown') {
       const n = Math.max(1, Math.ceil(r.t / 1000));
-      if (n !== L.count && L.field) { L.count = n; big(String(n), '', 0, mode === 'daily' ? `Daily dive #${log.daily(daily.date).number}` : depthName()); audio.play('tick'); }
+      if (n !== L.count && L.field) { L.count = n; renderer?.pulse?.(n === 1 ? 1 : 0.7); audio.play('pulse'); big(String(n), 'count', 0, mode === 'daily' ? `Daily dive #${log.daily(daily.date).number}` : depthName()); audio.play('tick'); }
     }
     if (r.phase !== L.phase) {
-      if (r.phase === 'go' && L.field) { L.goAt = performance.now() - (mode === 'daily' ? daily.base : 0); big('Go', '', 700); audio.play('go'); $('#live').textContent = 'Go'; saveDive(); }
+      if (r.phase === 'go' && L.field) { L.goAt = performance.now() - (mode === 'daily' ? daily.base : 0); big('Go', 'go', 700); audio.play('go'); $('#live').textContent = 'Go'; saveDive(); }
       if (r.phase === 'over') { L.boomAt = 0; showResult(v); logRace(v); }
       L.phase = r.phase;
     }
@@ -1120,6 +1199,7 @@ function frame(now) {
   const dt = clamp((now - frameLast) / 1000, 0, 0.1);
   frameLast = now;
   step();
+  runRolls();
   if (!renderer) return;
   const screen = document.body.dataset.screen;
   if (screen === 'menu' || screen === 'lobby') demoStep(now);
@@ -1405,7 +1485,7 @@ on('#bRun', () => {
   stopReplays();
   box.hidden = false;
   box.scrollIntoView({ block: 'nearest' });
-  playInto(box, run);
+  playInto(box, { ...run, flag: view.roster.find((p) => p.id === view.race.winner)?.flag });
 });
 on('#bBots', () => { leave(); solo(); });
 on('.back', () => { forgetSeat(); leave(); });
@@ -1414,7 +1494,7 @@ on('#mOpen', () => setMode('open'));
 on('#mFlag', () => setMode('flag'));
 on('#bZoom', () => { renderer?.setZoom(renderer.zoom() > 1.001 ? 1 : 2); paintZoom(); });
 on('#bLog', showLog);
-on('#bAddBot', () => { host?.addBot(); sync(); });
+on('#bAddBot', () => { host?.addBot(); sync(); if ($('#bAddBot').hidden) $('#bStart').focus(); });
 for (const r of $$('#sizes input')) r.addEventListener('change', () => { host?.setSize(r.value); save('sweep-size', r.value); sync(); });
 const start = () => {
   if (view?.roster.filter((p) => !p.away).length >= 2) host.start(performance.now(), randomSeed());
