@@ -23,6 +23,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="story.css">
 <link rel="stylesheet" href="recap.css">
+<link rel="stylesheet" href="replay.css">
 </head>
 <body data-screen="menu">
 <canvas id="board" tabindex="-1" role="application" aria-label="Your minefield. Arrows or WASD move, Space opens, F flags."></canvas>
@@ -75,6 +76,13 @@
     <button class="btn back">Back to menu</button>
   </div>
 
+  <div class="stack state" data-v="ghost" hidden>
+    <h2 id="ghostTitle" tabindex="-1">A ghost</h2>
+    <p id="ghostNote"></p>
+    <button id="bRaceGhost" class="btn primary">Race them</button>
+    <button class="btn ghost back">Not now</button>
+  </div>
+
   <div class="stack state" data-v="daily" hidden>
     <h2 id="dailyTitle" tabindex="-1">Daily dive</h2>
     <p id="dailyTime"></p>
@@ -83,6 +91,8 @@
     <button id="bSend" class="btn primary" hidden>Share result</button>
     <button id="bShare" class="btn primary">Copy result</button>
     <input id="shareField" readonly aria-label="Your result, to copy" hidden>
+    <button id="bOwn" class="btn" hidden>Race your ghost</button>
+    <button id="bDare" class="btn" hidden>Challenge a friend</button>
     <button id="bBots" class="btn">Race the bots</button>
     <button class="btn ghost back">Back to menu</button>
   </div>
@@ -182,7 +192,7 @@
       <img id="resFlag" alt="">
       <h2 id="resTitle"></h2>
       <p id="resText"></p>
-      <div id="resExtra"><div id="resChart"></div><div id="resCoach"></div></div>
+      <div id="resExtra"><div id="resChart"></div><div id="resCoach"></div><div id="resReplay" class="replay" hidden><canvas role="img" aria-label="The winning run, played back"></canvas></div></div>
       <p id="resNext" class="cap"></p>
     </div>
   </div>
@@ -198,6 +208,8 @@
     <p id="resWait" role="status" hidden>Waiting for the host…</p>
     <div class="leaveRow"><button class="btn icon react" popovertarget="reactions" aria-label="Say something"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H11l-5 4v-4H4z"/></svg></button><button class="btn ghost leave">Leave</button></div>
   </div>
+  <button id="bRun" class="btn ghost rise" style="--i:5" hidden>Watch the winning run</button>
+  <div id="runView" class="replay" hidden><canvas role="img" aria-label="The winning run, played back"></canvas></div>
   <div id="pdMines" class="rise" style="--i:5" hidden>
     <div class="nav">
       <button id="bPrevMine" class="btn icon" aria-label="Previous mine"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>

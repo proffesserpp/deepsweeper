@@ -2,6 +2,7 @@ import { SIZES, makeBoard, createField, act, progress, packOpen, unpackOpen, ded
 import { SKILLS } from './bots.js';
 import { WINS, RESTART, MAX_PLAYERS, COUNTDOWN, createHost, raceEvents } from './race.js';
 import { hostRoom, joinRoom } from './net.js';
+import { lock } from './seat.js';
 import { BOT_NAMES, TIPS, DEPTHS, REACTIONS, SIGHTINGS, awardLine, callout, coachLine } from './content.js';
 import { explain } from './coach.js';
 import { createRecap, coachCard } from './recap.js';
@@ -46,6 +47,14 @@ let session = null, host = null, attempt = 0, retry = null;
 let view = null;              // the latest View, from our own host or the other machine
 let L = null;                 // my side of the current race: board, field, clock
 let lastRecv = 0, story = null;
+let moving = false;           // the host is gone and net.js is finding the next one
+const past = new Map();       // race number -> last View of every finished race of this match
+let recorder = null, replays = [];
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+// modules the start does not need
+const ghostModule = () => import('./ghost.js').catch((e) => { console.error(e); return null; });
+const replayModule = () => import('./replay.js').catch((e) => { console.error(e); return null; });
+const online = () => mode === 'host' || mode === 'client';
 let pointer = { hover: -1, press: -1, cursor: -1 };
 
 /* ---------- depth, sound bed, flow ---------- */
@@ -93,6 +102,7 @@ function setScreen(name) {
   if (document.body.dataset.screen === name) return;
   document.body.dataset.screen = name;
   $('#qrDialog').close();
+  stopReplays();
   const id = name === 'race' ? 'hud' : name;
   for (const s of $$('.screen')) s.hidden = s.id !== id;
   document.activeElement?.blur();
@@ -119,7 +129,7 @@ function show(v) {
   // going home hides whatever was focused: land on the button that led away
   if (back) return $({ log: '#bLog', daily: '#bDaily', join: '#bJoin' }[prev] ?? '#bHost').focus({ preventScroll: true });
   if (!changed) return;
-  const target = { log: '#logTitle', daily: '#dailyTitle', join: '#joinForm .primary', error: '#errTitle', busy: '[data-v="busy"] .back' }[v];
+  const target = { ghost: '#ghostTitle', log: '#logTitle', daily: '#dailyTitle', join: '#joinForm .primary', error: '#errTitle', busy: '[data-v="busy"] .back' }[v];
   if (target) $(target).focus({ preventScroll: true });
 }
 
@@ -174,25 +184,35 @@ function buildPicker() {
 /* ---------- my seat: what brings this tab back to the same place in the room ---------- */
 
 const newSeat = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => (b % 36).toString(36)).join('');
+const isSecret = (k) => /^[a-z0-9]{16,32}$/.test(k);
 function readSeat() {
   try {
     const k = JSON.parse(sessionStorage.getItem('sweep-seat'));
-    if (/^[a-z0-9]{16,32}$/.test(k.seat) && CODE_RE.test(k.code)) return k;
+    if (isSecret(k.seat) && CODE_RE.test(k.code)) return { ...k, old: Array.isArray(k.old) ? k.old.filter(isSecret).slice(0, 2) : [] };
   } catch { /* none, or blocked */ }
-  return { code: '', seat: newSeat() };
+  return { code: '', seat: newSeat(), old: [] };
 }
 let keep = readSeat();
-let back = false;   // returning to a seat, until the host's View has me in it
+// true: coming back after a refresh, until the host's View has me in it. 'moved': the same, but not news.
+let back = false;
 let backAt = 0;     // when that connection opened
-let dropAt = 0;     // when the signal dropped, until the host is heard again
 function saveSeat() {
-  if (mode !== 'client') return;
+  if (!online()) return;
   Object.assign(keep, { name: myName(), flag: myFlag });
   try { sessionStorage.setItem('sweep-seat', JSON.stringify(keep)); } catch { /* sandboxed */ }
 }
 function forgetSeat() {
-  keep = { code: '', seat: newSeat() };
+  keep = { code: '', seat: newSeat(), old: [] };
   try { sessionStorage.removeItem('sweep-seat'); } catch { /* sandboxed */ }
+}
+// A connection with a new id gets a new secret; the old ones open my old seat until the host has moved me.
+function holdSeat(s) {
+  if (keep.code === s.code && keep.id && keep.id !== s.myId) {
+    keep.old = [keep.seat, ...keep.old].slice(0, 2);
+    keep.seat = newSeat();
+  }
+  Object.assign(keep, { code: s.code, id: s.myId });
+  saveSeat();
 }
 if (keep.code) { nameInput.value = cleanName(keep.name); myFlag = validFlag(keep.flag); }
 
@@ -276,7 +296,7 @@ function newRace(v) {
   $('#callout').textContent = '';
   const me = r.runners.find((x) => x.id === myId());
   if (!me) text('#mines', SIZES[v.size].mines);
-  else if (mode === 'client' && (back || r.phase !== 'countdown')) resume(v, me);
+  else if (mode !== 'daily' && mode !== 'solo' && (back || r.phase !== 'countdown')) resume(v, me);
   else newAttempt(mode === 'daily' ? daily.tries + 1 : 1);
   L.sight = mode === 'daily' ? null : sighting(r.seed);
   // too late to share the moment
@@ -290,7 +310,13 @@ function newRace(v) {
   recap.reset();
   setHeat(0);
   setDepth(Math.min(r.dive || 1, DEPTHS.length), r.phase === 'countdown');
-  if (r.phase === 'countdown') audio.play('dive');
+  if (r.phase === 'countdown') {
+    audio.play('dive');
+    // after the dive, so the two do not cover each other
+    if (mode === 'daily' && daily.ghost) setTimeout(() => audio.play('ghost'), 500);
+  }
+  stopReplays();
+  if (mode !== 'daily' && !recorder) replayModule().then((m) => { recorder ??= m?.createRecorder() ?? null; });
   measure();
 }
 
@@ -325,6 +351,7 @@ function play(type, i) {
     renderer?.onEvent(ev, L.field);
     if (ev.type === 'open') {
       const now = performance.now();
+      if (mode === 'daily') daily.tape?.open(L.k, ev.cells, Math.round(now - L.goAt));
       if (now - openAt < 2000) flow = Math.min(1, flow + 0.12);
       openAt = now;
       audio.play('open', Math.min(1, ev.cells.length / 30), flow);
@@ -367,14 +394,14 @@ function updateMine() {
   text('#mines', SIZES[view.size].mines - L.field.flags.reduce((a, b) => a + b, 0));
   if (Number($('#tries').textContent) !== L.k) { $('#tries').textContent = L.k; if (L.k > 1) replay($('#tries'), 'bump'); else $('#tries').classList.remove('bump'); }
   $('#mine-progress i').style.transform = `scaleX(${L.ms ? 1 : progress(L.board, L.field.open)})`;
-  if (mode === 'client' && !L.boomAt) {
+  if (online() && !L.boomAt) {
     Object.assign(keep, { seed: L.seed, k: L.k, flags: [...L.field.flags.keys()].filter((i) => L.field.flags[i]) });
     saveSeat();
   }
 }
 
 const report = () => ({
-  name: myName(), flag: myFlag, say: mySay, seat: keep.seat,
+  name: myName(), flag: myFlag, say: mySay, lock: lock(keep.seat), ...(keep.old.length && { keys: keep.old }),
   n: L?.field ? L.n : 0, k: L?.k ?? 1, open: L?.field ? packOpen(L.field.open) : '', ms: L?.ms ?? 0,
 });
 
@@ -559,13 +586,42 @@ function showResult(v) {
   $('#resChart').replaceChildren();
   recap.chart($('#resChart'), { roster: v.roster, me: myId() });
   drawLesson($('#resCoach'), L.lesson);
+  replayResult(w.id);
   $('#live').textContent = `${$('#resTitle').textContent}. ${line}`;
   big('');
 }
 
+/* ---------- the winning run, played back ---------- */
+
+function stopReplays() {
+  for (const r of replays) r.stop();
+  replays = [];
+  $('#resReplay').hidden = true;
+}
+
+async function playInto(box, run) {
+  const m = await replayModule();
+  if (!m || box.hidden) return;
+  replays.push(m.playRun(box.firstElementChild, run, { still: matchMedia('(prefers-reduced-motion: reduce)').matches }));
+}
+
+// Only where it pushes nothing off the card: the replay goes before the chart does.
+function replayResult(id) {
+  stopReplays();
+  const run = recorder?.run(id), box = $('#resReplay'), card = $('#result');
+  if (!run) return;
+  box.firstElementChild.style.height = '';
+  box.hidden = false;
+  if (card.scrollHeight > card.clientHeight + 1) box.hidden = true;
+  else playInto(box, run);
+}
+
 let podiumKey = '';
 function showPodium(v, entering) {
-  const key = JSON.stringify([v.roster.map((p) => [p.id, p.name, p.flag, p.wins, p.away]), v.awards]);
+  const run = recorder?.run(v.race?.winner);
+  $('#bRun').hidden = !run;
+  if (entering) $('#runView').hidden = true;
+  const key = JSON.stringify([mode, v.roster.map((p) => [p.id, p.name, p.flag, p.wins, p.away]), v.awards]);
   if (!entering && key === podiumKey) return;
   podiumKey = key;
   const awards = new Map((v.awards ?? []).map(([id, kind, value]) => [id, awardLine(kind, value)]));
@@ -656,64 +712,125 @@ function renderLobby(v) {
 
 /* ---------- daily dive: one board a day, alone, against the clock ---------- */
 
-let daily = null; // { date, seed, tries, base (ms already spent), from (countdown start) }
+// date, number, seed, tries, base (ms already spent), from (countdown start), off (the record), tape, ghost, own
+let daily = null;
 
-// The daily is a race of one, so it goes through the same View handler as every other race.
+// The daily is a race of one, or of two with a ghost, so it goes through the same View handler as every other race.
 function dailyView(now) {
   const left = COUNTDOWN - (now - daily.from), go = left <= 0;
+  const roster = [{ id: myId(), name: myName(), flag: myFlag, bot: null, wins: 0 }];
+  const runners = [{ id: myId(), k: L?.k ?? 1, open: '', pct: 0, ms: 0, place: 0, gone: false }];
+  const g = daily.ghost;
+  if (g) {
+    roster.push({ id: 'ghost', name: daily.own ? 'Your ghost' : g.name, flag: g.flag, bot: null, wins: 0 });
+    const run = g.at(go && L?.goAt ? now - L.goAt : 0);
+    runners.push({ id: 'ghost', k: run.k, open: run.open, pct: run.pct, ms: run.ms, place: 0, gone: false });
+  }
   return {
-    v: 1, screen: 'race', size: 'medium',
-    roster: [{ id: myId(), name: myName(), flag: myFlag, bot: null, wins: 0 }],
-    race: { n: 1, dive: daily.dive, seed: daily.seed, phase: go ? 'go' : 'countdown', t: go ? -left : left, winner: null,
-      runners: [{ id: myId(), k: L?.k ?? 1, open: '', pct: 0, ms: 0, place: 0, gone: false }] },
+    v: 1, screen: 'race', size: 'medium', roster,
+    race: { n: 1, dive: daily.dive, seed: daily.seed, phase: go ? 'go' : 'countdown', t: go ? -left : left, winner: null, runners },
   };
 }
 
 // Saved while playing, so leaving or reloading mid-board costs that try and the clock stands still.
 function saveDive(done = false) {
-  if (mode !== 'daily' || !L?.goAt) return;
+  if (mode !== 'daily' || !L?.goAt || daily.off) return;
   log.saveDaily(daily.date, { tries: L.k, ms: Math.round(L.ms || performance.now() - L.goAt), done });
 }
 
-async function startDaily() {
-  const date = new Date();
-  if (log.daily(date).done) { showDaily(date); return; }
+// dare: { date, ghost, own } to race a ghost. Without one: today's board.
+async function startDaily(dare) {
+  const date = dare?.date ?? new Date();
+  if (!dare && log.daily(date).done) { showDaily(date); return; }
   const mine = ++attempt;
   if (!renderer) { $('#busyText').textContent = 'Raising the board…'; show('busy'); }
-  await rendererReady;
+  const [mod] = await Promise.all([ghostModule(), rendererReady]);
   if (mine !== attempt) return;
   if (broken) return fail(...broken);
   const info = log.daily(date);
+  // only today's board, not done yet, counts
+  const off = info.done || info.key !== log.daily(new Date()).key;
   mode = 'daily';
-  daily = { date, seed: info.seed, dive: info.dive, tries: info.tries, base: info.ms, from: performance.now() };
+  daily = { date, number: info.number, seed: info.seed, dive: info.dive, off, tries: off ? 0 : info.tries, base: off ? 0 : info.ms,
+    from: performance.now(), tape: mod?.createTape(info.seed), ghost: dare?.ghost ?? null, own: dare?.own === true };
   document.body.classList.add('daily');
+  document.body.classList.toggle('haunted', !!daily.ghost);
   onView(dailyView(performance.now()));
 }
 
 function finishDaily() {
   saveDive(true);
-  const race = L, date = daily.date;
+  const race = L, { date, number, off, ghost, own, tape } = daily, ms = L.ms;
+  const made = tape?.text({ day: number, name: myName(), flag: myFlag, ms }) ?? null;
+  if (made) log.saveGhost(date, made);
+  let verdict = '';
+  if (ghost) {
+    const whole = (t) => Math.floor(t / 1000) * 1000; // the margin has to add up with the times on screen
+    const d = Math.abs(ghost.ms - ms), by = d < 1000 ? secs(d) : clock(Math.abs(whole(ghost.ms) - whole(ms))), who = own ? 'your ghost' : ghost.name;
+    verdict = d < 50 ? `Dead heat with ${who}.` : ms < ghost.ms ? `You beat ${who} by ${by}.` : `${own ? 'Your ghost' : who} beat you by ${by}.`;
+  }
   // a moment to see the cleared board, then the result
   setTimeout(() => {
     if (L !== race) return;
     const lesson = L.lesson;
     leave('daily');
-    showDaily(date, lesson);
+    showDaily(date, lesson, { ms, off, verdict, made });
   }, 1800);
 }
 
-let shared = '';
-function showDaily(date, lesson) {
-  const d = log.daily(date);
+let shared = '', shownDay = null, dareText = null;
+function showDaily(date, lesson, run) {
+  const d = log.daily(date), off = run?.off === true;
+  shownDay = date;
+  dareText = log.ghost(date) ?? run?.made ?? null;
   shared = log.shareText(date, window.claude?.use ? '' : location.origin + location.pathname).trim();
   $('#dailyTitle').textContent = `Daily dive #${d.number}`;
-  $('#dailyTime').textContent = clock(d.ms);
-  $('#dailyText').textContent = `Cleared in ${d.tries} ${d.tries === 1 ? 'try' : 'tries'}. ${log.streak(date)} day streak.`;
+  $('#dailyTime').textContent = clock(off ? run.ms : d.ms);
+  const counted = off ? 'Off the record.' : `Cleared in ${d.tries} ${d.tries === 1 ? 'try' : 'tries'}. ${log.streak(date)} day streak.`;
+  $('#dailyText').textContent = run?.verdict ? `${run.verdict} ${counted}` : counted;
   drawLesson($('#dailyCoach'), lesson);
   $('#shareField').hidden = true;
-  $('#bSend').hidden = !canShare();
+  $('#bSend').hidden = off || !canShare();
+  $('#bShare').hidden = off;
   $('#bShare').classList.toggle('primary', !canShare());
+  $('#bOwn').hidden = !log.ghost(date);
+  $('#bDare').hidden = !dareText || !!window.claude; // inside Claude the link would not work
   show('daily');
+}
+
+async function raceOwnGhost() {
+  const mod = await ghostModule(), ghost = mod?.readGhost(log.ghost(shownDay));
+  if (!ghost) return toast('Your ghost did not load.');
+  startDaily({ date: shownDay, ghost, own: true });
+}
+
+function challenge() {
+  const url = `${location.origin}${location.pathname}#g=${dareText}`;
+  const fallback = () => copy(url, $('#shareField'), 'Link copied.');
+  if (!canShare()) return fallback();
+  share({ title: 'Deep Sweep', text: `Race my ghost on Deep Sweep daily #${log.daily(shownDay).number}.`, url }, fallback);
+}
+
+// A link with a ghost in it. The text is a stranger's: readGhost checks all of it.
+let pending = null;
+async function openGhost(text) {
+  leave('busy');
+  $('#busyText').textContent = 'Waking the ghost…';
+  setHash(`g=${text}`); // leave() cleared it; a refresh must keep the dare
+  const mine = attempt;
+  const mod = await ghostModule(), ghost = mod?.readGhost(text), date = ghost && log.dateOf(ghost.day);
+  if (mine !== attempt) return;
+  if (!date) {
+    setHash('');
+    show('home');
+    return toast('That ghost link did not work.');
+  }
+  pending = { date, ghost };
+  const info = log.daily(date), off = info.done || info.key !== log.daily(new Date()).key;
+  $('#ghostTitle').textContent = `${ghost.name} cleared daily #${ghost.day} in ${clock(ghost.ms)}.`;
+  $('#ghostNote').textContent = off ? 'Off the record.' : 'This counts as your daily dive.';
+  $('#bRaceGhost').textContent = `Race ${ghost.name}`;
+  show('ghost');
 }
 
 function paintDaily() {
@@ -832,6 +949,10 @@ function onView(v) {
   const prev = view;
   view = v;
   const events = raceEvents(prev, v);
+  // for the next host, should this one go: every finished race, for the awards
+  if (v.screen === 'lobby' || v.race?.dive === 1 && v.race.phase === 'countdown') past.clear();
+  else if (online() && v.race?.phase === 'over') past.set(v.race.n, v);
+  recorder?.sample(v);
   const flag = rosterFlag();
   if (flag !== myFlag && flag !== toldFlag && v.roster.some((p) => p.id === myId())) {
     toldFlag = flag;
@@ -878,6 +999,11 @@ function onView(v) {
     const mine = ev.id === myId();
     if (ev.type === 'say') { if (!mine) hear(ev.id, ev.i); continue; }
     if (ev.type === 'joined') { audio.play('join'); continue; }
+    if (ev.type === 'host') {
+      audio.play('handover');
+      toast(mine ? "You're hosting now" : callout(ev, nameOf));
+      continue;
+    }
     if (ev.type === 'win') { audio.play(mine ? 'win' : 'lose'); continue; }
     if (mine || v.screen !== 'race') continue;
     if (ev.type === 'lead' || ev.type === 'close') audio.play(ev.type);
@@ -960,9 +1086,9 @@ setInterval(() => {
     session?.publish(view);
   } else if (session) {
     session.publish(report());
-    const quiet = performance.now() - lastRecv > 2500;
+    const quiet = moving || performance.now() - lastRecv > 2500;
     $('#netBanner').hidden = !quiet;
-    if (quiet) text('#netBanner', 'Waiting for the host. Their game may be paused.');
+    if (quiet) text('#netBanner', moving ? 'The host dropped. Finding a new one…' : 'Waiting for the host. Their game may be paused.');
   }
 }, 100);
 
@@ -1004,21 +1130,21 @@ function frame(now) {
 /* ---------- connecting ---------- */
 
 // A locked phone kills its room, so the screen stays on while one is open.
-let lock = null;
+let wake = null;
 async function stayAwake() {
-  if (!session || document.hidden || lock && !lock.released) return;
+  if (!session || document.hidden || wake && !wake.released) return;
   try {
-    lock = await navigator.wakeLock?.request('screen');
-    if (!session) lock?.release();
+    wake = await navigator.wakeLock?.request('screen');
+    if (!session) wake?.release();
   } catch { /* refused, low battery: play on */ }
 }
 document.addEventListener('visibilitychange', stayAwake);
 
 const ERRORS = {
-  not_found: ['No room with that code', 'Check the four letters with your friend. Their game has to stay open.'],
+  not_found: ['No room with that code', 'Check the four letters with your friend. The room closes when everybody has left.'],
   timeout: ['That took too long', 'The room did not answer. Try again in a moment.'],
   unavailable: ['Online play is not available', 'The connection service could not be reached. Check your network, or race the bots.'],
-  lost: ['Connection lost', 'The host left or the network dropped.'],
+  lost: ['Connection lost', 'The network dropped.'],
   full: ['That room is full', 'Eight racers are already in. Try again when someone leaves.'],
 };
 
@@ -1030,14 +1156,16 @@ function leave(next = 'home') {
   attempt++;
   saveDive();
   session?.close();
-  lock?.release().catch(() => {});
-  lock = null;
-  document.body.classList.remove('daily');
-  session = host = view = daily = null;
+  wake?.release().catch(() => {});
+  wake = null;
+  document.body.classList.remove('daily', 'haunted');
+  session = host = view = daily = pending = null;
   mode = 'menu';
   L = null;
-  back = false;
-  dropAt = 0;
+  back = moving = false;
+  past.clear();
+  recorder?.reset();
+  stopReplays();
   rosterKey = '';
   $('#netBanner').hidden = true;
   setHash('');
@@ -1045,7 +1173,6 @@ function leave(next = 'home') {
 }
 
 function lost(kind, code) {
-  dropAt = 0;
   leave();
   fail(...ERRORS[kind] ?? ERRORS.unavailable, code ? () => join(code) : () => hostGame());
 }
@@ -1072,15 +1199,65 @@ function makeHost(kind, bots) {
   sync();
 }
 
+// Everything my own host session tells me.
+function wire(s) {
+  s.onClose(() => { if (session === s) lost('lost'); });
+  s.onPeers((map) => { if (session === s) host?.peers(map); }); // the 100 ms loop syncs: a flood of messages must not redraw each time
+  // two hosts never last: the other one keeps the room and I play on as its client
+  s.onMoved?.((next) => {
+    if (session !== s) return next.close();
+    host = null;
+    back = 'moved';
+    attach(next, next.code);
+  });
+}
+
+// I am the heir: referee the same race from the last View. My own board stays as it is.
+function takeOver(s) {
+  session = s;
+  mode = 'host';
+  moving = back = false;
+  $('#netBanner').hidden = true;
+  holdSeat(s);
+  host = createHost({ id: s.myId, name: myName(), flag: myFlag }, { view, at: lastRecv, past: [...past.values()] });
+  wire(s);
+  sync();
+}
+
+async function handOver(s) {
+  if (session !== s || mode !== 'client') return;
+  // the live people of the last View, without the lost host
+  const ids = (view?.roster ?? []).slice(1).filter((p) => p.bot === null && (!p.away || p.id === s.myId)).map((p) => p.id);
+  if (!s.handover || !ids.includes(s.myId)) return lost('lost', keep.code);
+  moving = true;
+  let next;
+  try { next = await s.handover(ids); } catch (e) {
+    console.error(e);
+    if (session === s) lost('lost', s.code);
+    return;
+  }
+  if (session !== s) return next.close();
+  try {
+    if (next.isHost) takeOver(next);
+    else attach(next, next.code);
+  } catch (e) {
+    console.error(e);
+    next.close();
+    lost('lost', s.code);
+  }
+}
+
 async function hostGame() {
   try {
     const s = await connect(hostRoom, 'Opening a room…');
     if (!s) return;
+    forgetSeat();
     session = s;
     stayAwake();
-    s.onClose(() => lost('lost'));
+    mode = 'host';
+    holdSeat(s);
     makeHost('host', 0);
-    s.onPeers((map) => host?.peers(map)); // the 100 ms loop syncs: a flood of messages must not redraw each time
+    wire(s);
     location.hash = s.code; // not replaceState: the Claude page only mirrors a real hash change into its share link
   } catch (e) {
     console.error(e);
@@ -1101,6 +1278,7 @@ async function solo() {
 function cleanView(v) {
   if (v?.v !== 1 || !['lobby', 'race', 'podium'].includes(v.screen) || !Object.hasOwn(SIZES, v.size) || !Array.isArray(v.roster) || !v.roster.length) return null;
   const roster = v.roster.slice(0, MAX_PLAYERS).map((p) => ({ id: String(p?.id), name: cleanName(p?.name), flag: validFlag(p?.flag), bot: [0, 1, 2].includes(p?.bot) ? p.bot : null, wins: int(p?.wins, 0, WINS),
+    lock: typeof p?.lock === 'string' && p.lock.length === 22 ? p.lock : undefined,
     away: p?.away === true || undefined, say: Array.isArray(p?.say) ? [int(p.say[0], 0, REACTIONS.length - 1), int(p.say[1], 0, Number.MAX_SAFE_INTEGER)] : null }));
   const r = v.race;
   const race = r && Array.isArray(r.runners) && ['countdown', 'go', 'over'].includes(r.phase) ? {
@@ -1120,38 +1298,53 @@ function onHostState(raw) {
   try { v = cleanView(raw); } catch {} // junk that cannot even be read as text
   if (!v) return;
   lastRecv = performance.now();
-  dropAt = 0;
-  if (!v.roster.some((p) => p.id === myId())) {
+  const me = v.roster.find((p) => p.id === myId());
+  if (keep.old.length && me?.lock === lock(keep.seat)) { keep.old = []; saveSeat(); }
+  if (!me) {
     // coming back: give the host a moment to hand me my seat, rather than call me new or the room full
     if (back && lastRecv - backAt < 3000) return;
     // The host may not have seen us yet, so "full" means eight humans.
     if (v.roster.length >= MAX_PLAYERS && v.roster.every((p) => p.bot === null)) return lost('full', session.code);
     if (v.screen !== 'race') return;
   }
-  const returning = back && v.roster.some((p) => p.id === myId());
+  const returning = back && me ? back : false;
   onView(v);
-  if (returning) { back = false; toast("You're back."); audio.play('back'); }
+  if (returning) back = false;
+  if (returning === true) { toast("You're back."); audio.play('back'); }
 }
 
-// Puts a fresh connection to work, first time or again.
+// Puts a connection to a host to work: the first one, or the next host.
 function attach(s, code) {
   session = s;
   mode = 'client';
+  moving = false;
+  $('#netBanner').hidden = true;
   lastRecv = backAt = performance.now();
-  s.onClose(() => reconnect());
+  s.onClose(() => handOver(s));
   setHash(code);
-  if (keep.code !== code) keep = { code, seat: keep.seat };
-  saveSeat();
+  holdSeat(s);
   stayAwake();
   s.publish(report());
   s.onState(onHostState);
 }
 
+// Back after a refresh, the front door may take a few seconds: keep knocking for 25 s.
 async function join(code, auto = false) {
   if (keep.code && keep.code !== code) forgetSeat(); // a seat belongs to one room
   back = keep.code === code;
+  const until = Date.now() + 25000;
+  const knock = async () => {
+    const mine = attempt;
+    for (;;) {
+      try { return await joinRoom(code); } catch (e) {
+        if (!auto || e?.code === 'full' || mine !== attempt || Date.now() > until) throw e;
+        await sleep(1500);
+        if (mine !== attempt) throw e;
+      }
+    }
+  };
   try {
-    const s = await connect(() => joinRoom(code), auto ? 'Getting you back in…' : `Joining ${code}…`);
+    const s = await connect(knock, auto ? 'Getting you back in…' : `Joining ${code}…`);
     if (s) attach(s, code);
   } catch (e) {
     console.error(e);
@@ -1159,31 +1352,6 @@ async function join(code, auto = false) {
     leave('join');
     setHash(code);
     $('#codeErr').textContent = 'Could not get you back in. Try joining again.';
-  }
-}
-
-// The signal dropped or the phone slept: keep the screen and try the same seat for 20 s.
-async function reconnect() {
-  if (mode !== 'client') return;
-  const mine = ++attempt, code = keep.code;
-  dropAt ||= performance.now();
-  session?.close();
-  session = null;
-  back = true;
-  text('#netBanner', 'Signal dropped. Getting you back…');
-  $('#netBanner').hidden = false;
-  for (;;) {
-    try {
-      const s = await joinRoom(code);
-      if (mine !== attempt) return s.close();
-      return attach(s, code);
-    } catch (e) {
-      console.error(e);
-      if (mine !== attempt) return;
-      if (performance.now() - dropAt > 20000) return lost(e?.code === 'full' ? 'full' : 'lost', code);
-      await new Promise((ok) => setTimeout(ok, 1500));
-      if (mine !== attempt) return;
-    }
   }
 }
 
@@ -1227,7 +1395,18 @@ on('.howto', showStory);
 on('#bHost', hostGame);
 on('#bJoin', () => { $('#codeErr').textContent = ''; show('join'); $('#code').focus(); });
 on('#bSolo', solo);
-on('#bDaily', startDaily);
+on('#bDaily', () => startDaily());
+on('#bRaceGhost', () => { if (pending) startDaily(pending); });
+on('#bOwn', raceOwnGhost);
+on('#bDare', challenge);
+on('#bRun', () => {
+  const run = recorder?.run(view?.race?.winner), box = $('#runView');
+  if (!run) return;
+  stopReplays();
+  box.hidden = false;
+  box.scrollIntoView({ block: 'nearest' });
+  playInto(box, run);
+});
 on('#bBots', () => { leave(); solo(); });
 on('.back', () => { forgetSeat(); leave(); });
 on('#bRetry', () => retry?.());
@@ -1246,13 +1425,8 @@ on('#bStart', start);
 on('#bRematch', start);
 on('#bToLobby', () => { host?.toLobby(); sync(); });
 
-let armed = 0;
+// Leaving as host hands the room to a friend, so there is nothing to warn about.
 on('.leave', () => {
-  // Leaving as host ends the room for everyone, so ask with a second tap.
-  if (mode === 'host' && view?.roster.some((p) => p.bot === null && p.id !== myId()) && performance.now() > armed) {
-    armed = performance.now() + 3000;
-    return toast('This ends the room for everyone. Tap again to leave.');
-  }
   forgetSeat();
   leave();
 });
@@ -1330,6 +1504,7 @@ $('#joinForm').addEventListener('submit', (e) => {
 
 // An invite link goes straight to the join form, with no story in front of it.
 function fromHash() {
+  if (location.hash.startsWith('#g=')) { openGhost(location.hash.slice(3)); return true; }
   const code = location.hash.slice(1).toUpperCase();
   if (!CODE_RE.test(code)) return false;
   if (session?.code === code) return true;
@@ -1341,15 +1516,24 @@ function fromHash() {
 addEventListener('hashchange', fromHash);
 addEventListener('pagehide', () => { saveDive(); session?.close(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveDive(); });
-addEventListener('pageshow', (e) => { if (e.persisted && session) mode === 'client' ? reconnect() : leave(); });
-// Waking up: a live host is heard within a couple of seconds, otherwise take the seat again.
+// Waking up: a live host is heard within a couple of seconds, otherwise look for the room again.
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden || mode !== 'client' || !session || performance.now() - lastRecv < 4000) return;
+  if (document.hidden || mode !== 'client' || !session || moving || performance.now() - lastRecv < 4000) return;
   const woke = performance.now(), s = session;
-  setTimeout(() => { if (session === s && lastRecv < woke) reconnect(); }, 2000);
+  setTimeout(() => { if (session === s && !moving && lastRecv < woke) handOver(s); }, 2000);
+});
+// Out of the back/forward cache the connection is gone: come in again, to the same seat.
+addEventListener('pageshow', (e) => {
+  if (!e.persisted || !session) return;
+  const code = session.code;
+  leave();
+  if (keep.code !== code) return;
+  setHash(code);
+  join(code, true);
 });
 
 window.__sweep__ = {
+  play,
   get view() { return view; },
   get board() { return L?.board; },
   get field() { return L?.field; },
@@ -1358,5 +1542,5 @@ window.__sweep__ = {
 
 buildPicker();
 show('home');
-if (fromHash() && keep.code === codeInput.value) join(keep.code, true);
+if (fromHash() && keep.code && keep.code === codeInput.value) join(keep.code, true);
 requestAnimationFrame(frame);

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { BOT_NAMES, TIPS, DEPTHS, REACTIONS, BOT_SAYS, callout, coachLine, SIGHTINGS, awardLine } from '../js/content.js';
 
-const TYPES = ['boom', 'lead', 'half', 'close', 'cleared', 'win', 'left', 'joined', 'matchpoint'];
+const TYPES = ['boom', 'lead', 'half', 'close', 'cleared', 'win', 'left', 'joined', 'matchpoint', 'host'];
 const LONG = 'Steel Bridge';
 const IDS = Array.from({ length: 40 }, (_, i) => `p${i}${'abcdefgh'[i % 8]}`);
 
@@ -15,8 +15,8 @@ test('bot names: 16+, unique, max 12 characters', () => {
   }
 });
 
-test('tips: 10 to 18, unique, one short sentence each, under 110 characters', () => {
-  assert.ok(TIPS.length >= 10 && TIPS.length <= 18, `${TIPS.length}`);
+test('tips: 10 to 19, unique, one short sentence each, under 110 characters', () => {
+  assert.ok(TIPS.length >= 10 && TIPS.length <= 19, `${TIPS.length}`);
   assert.equal(new Set(TIPS).size, TIPS.length);
   for (const t of TIPS) {
     assert.equal(typeof t, 'string');
@@ -27,13 +27,23 @@ test('tips: 10 to 18, unique, one short sentence each, under 110 characters', ()
   }
 });
 
-test('tips: cover pinch, reactions 1 to 8, the seat on refresh, the daily dive and sightings', () => {
+test('tips: cover pinch, reactions 1 to 8, the seat on refresh, the daily dive, sightings, host and ghosts', () => {
   const has = (re) => TIPS.some((t) => re.test(t));
   assert.ok(has(/pinch/i));
   assert.ok(has(/1 to 8/));
   assert.ok(has(/refresh/i));
   assert.ok(has(/daily dive/i));
   assert.ok(has(/sighting/i));
+  assert.ok(has(/host leaves/i));
+  assert.ok(has(/ghost/i));
+});
+
+test('tips: none says the host has to keep the game open', () => {
+  for (const t of TIPS) assert.doesNotMatch(t, /host.*(keep|stay|open)|(keep|stay).*open/i, t);
+});
+
+test('callout host: "X is hosting now."', () => {
+  assert.equal(callout({ type: 'host', id: 'p1' }, () => 'Kai'), 'Kai is hosting now.');
 });
 
 test('callout names the right player for every type', () => {

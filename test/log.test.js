@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 // Local time zone with DST, so calendar and clock-change cases are real. Node reads TZ at runtime.
 process.env.TZ = 'America/New_York';
-const { createLog, sighting } = await import('../js/log.js');
+const { createLog, sighting, dateOf } = await import('../js/log.js');
 
 const memStore = (init = {}) => {
   const m = new Map(Object.entries(init));
@@ -288,4 +288,36 @@ test('a throwing store: sightings and totals stay safe', () => {
   assert.doesNotThrow(() => log.raced({ won: true }));
   assert.deepEqual(log.totals(), { races: 0, wins: 0, booms: 0, clears: 0 });
   assert.deepEqual(log.sightings()[2], { count: 0, first: '' });
+});
+
+test('dateOf: the date of a daily number, null before day 1 and after tomorrow', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2027, 2, 20, 0, 5).getTime() });
+  const log = createLog(memStore());
+  for (const n of [1, 2, 71, 75, 83, 84]) assert.equal(log.daily(dateOf(n)).number, n);
+  assert.equal(log.dateOf, dateOf);
+  assert.equal(log.daily(new Date()).number, 83);
+  for (const junk of [0, -1, 1.5, 85, 1e9, NaN, '1', null, undefined]) assert.equal(dateOf(junk), null, String(junk));
+});
+
+test('ghost: only the newest day is kept, replaced only by a faster run', () => {
+  const store = memStore(), log = createLog(store);
+  const a = day(2026, 12, 28), b = day(2026, 12, 29);
+  assert.equal(log.ghost(a), null);
+  assert.equal(log.saveGhost(a, '1.100.abc'), true);
+  assert.equal(log.saveGhost(a, '1.200.slower'), false);
+  assert.equal(log.saveGhost(a, '1.100.same'), false);
+  assert.equal(log.saveGhost(a, '1.zz.faster'), true);
+  assert.equal(log.ghost(a), '1.zz.faster');
+  assert.equal(log.ghost(b), null);
+  assert.equal(log.saveGhost(b, '2.zzzz.x'), true);
+  assert.equal(log.ghost(a), null);
+  assert.equal(log.saveGhost(a, '1.1.x'), false, 'an older day never pushes out a newer one');
+  for (const junk of [null, 5, '', 'x', '1.2', '1.2.<b>', `1.2.${'a'.repeat(2000)}`]) assert.equal(log.saveGhost(b, junk), false);
+  assert.equal(log.ghost(b), '2.zzzz.x');
+  for (const raw of ['x', 'null', '{}', '{"key":"2026-12-29","text":5}']) {
+    assert.equal(createLog(memStore({ 'deepsweep.ghost': raw })).ghost(b), null, raw);
+  }
+  const broken = createLog(throwingStore());
+  assert.equal(broken.ghost(a), null);
+  assert.equal(broken.saveGhost(a, '1.1.x'), false);
 });

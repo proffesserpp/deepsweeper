@@ -4,11 +4,11 @@ Minesweeper, but it's a race. Up to 8 players get the same board, and the first 
 
 **Play:** https://proffesserpp.github.io/deepsweeper/
 
-Hit **Play with friends** and send the invite link or the 4-letter code. The host has to keep the game open. No friends around? Race the bots, or try the **Daily dive**: one board a day, the same for everyone, against the clock.
+Hit **Play with friends** and send the invite link or the 4-letter code. No friends around? Race the bots, or try the **Daily dive**: one board a day, the same for everyone, against the clock. Race a friend's ghost there, or send yours.
 
-After each race you get a chart of who led when, and a look at the mine that got you: which numbers gave it away, or the safe move you missed. Join in the middle of a race and you watch the leader until the next one. Tap a racer to watch them instead.
+After each race you get a chart of who led when, and a look at the mine that got you: which numbers gave it away, or the safe move you missed. The winning run plays back on the result card. Join in the middle of a race and you watch the leader until the next one. Tap a racer to watch them instead.
 
-Refresh the page, lock your phone or lose signal, and you get your seat back: same board, same wins. The host is the exception. If they close the game, the room closes too.
+Refresh the page, lock your phone or lose signal, and you get your seat back: same board, same wins. If the host leaves, a friend takes over the room and the race goes on.
 
 About one race in three, something rare swims under the board. The **Dive log** keeps the ones you have met. On a phone you can add the game to your home screen.
 

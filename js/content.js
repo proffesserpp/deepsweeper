@@ -37,6 +37,8 @@ export const TIPS = [
   'A refresh keeps your seat in the room, so you can jump straight back in.',
   'The daily dive is one board a day, the same for everyone. Beat the clock.',
   'Keep an eye out for sightings. About one race in three has one, 12 to 40 seconds in.',
+  'If the host leaves, a friend takes over the room. The race goes on from where it was.',
+  'Got a friend\'s link? Race their ghost on the daily dive, then try to beat it.',
 ];
 
 const LINES = {
@@ -56,6 +58,7 @@ const LINES = {
   win: [(n) => `${n} wins the race.`],
   left: [(n) => `${n} dipped out.`],
   joined: [(n) => `${n} joined the dive.`],
+  host: [(n) => `${n} is hosting now.`],
   matchpoint: [
     (n) => `${n} is one win away.`,
     (n) => `${n} needs one more win.`,

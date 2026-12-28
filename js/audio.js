@@ -103,6 +103,16 @@ const SOUNDS = {
     T('sine', 440, 440, t + 0.11, 0.3, 0.24);
     H('lowpass', 500, 200, t + 0.11, 0.15, 0.08, 0.7);
   },
+  handover(T, H, p, t) { // somebody else runs the room now: two soft notes, a fifth apart, calm
+    T('sine', 392, 392, t, 0.24, 0.15, 0.03);
+    T('triangle', 523, 523, t + 0.14, 0.36, 0.1, 0.03);
+    T('sine', 784, 784, t + 0.14, 0.36, 0.05, 0.03);
+  },
+  ghost(T, H, p, t) { // a ghost dive starts: airy and far away, a detuned pair of high tones over breath
+    T('sine', 988, 1318, t, 0.9, 0.06, 0.35);
+    T('sine', 1000, 1330, t + 0.05, 0.85, 0.03, 0.4);
+    H('bandpass', 2000, 3000, t, 0.8, 0.03, 2);
+  },
   sighting(T, H, level, t) { SIGHTING[level - 1](T, H, t); },
 };
 

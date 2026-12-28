@@ -55,7 +55,7 @@ body.watching #mode, body.watching #mine-progress { display: none; }
 #dailyText { color: var(--text-2); }
 #dailyCoach:empty, #best:empty { display: none; }
 #best { grid-column: 1 / -1; }
-body.daily #rivals, body.daily #stats div:has(#place) { display: none; }
+body.daily:not(.haunted) #rivals, body.daily .pips, body.daily #stats div:has(#place) { display: none; }
 .foot { display: flex; justify-content: space-between; gap: var(--sp-2); margin-top: auto; }
 .foot .btn { padding-inline: var(--sp-2); white-space: nowrap; }
 
@@ -259,6 +259,13 @@ kbd { font: 600 .75rem var(--font-body); color: var(--text); padding: 2px 6px; m
 #pdMines { flex: none; width: min(100%, 22rem); display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-3); background: var(--surface); box-shadow: var(--lift-1); }
 #pdMines .nav { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); font-size: var(--fs-label); color: var(--text-2); }
 
+/* the winning run, small: on the result card only when it fits (main.js), on the podium when asked */
+#resReplay, #runView { flex: none; align-self: center; }
+#resReplay canvas, #runView canvas { aspect-ratio: 14 / 24; } /* playRun sets the true height */
+#resReplay { width: 5.5rem; }
+#runView { width: 8rem; }
+#bRun { flex: none; }
+
 /* podium: finishing order as stacks of tiles */
 #podium {
   position: fixed; inset: 0; overflow: hidden auto; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: var(--sp-5);
@@ -372,6 +379,8 @@ kbd { font: 600 .75rem var(--font-body); color: var(--text); padding: 2px 6px; m
   #result h2, #result > p { grid-column: 1 / -1; }
   #resExtra { flex-direction: row; justify-content: center; }
   #resExtra > * { flex: 1; }
+  #resExtra > #resReplay { flex: 0 0 4.5rem; align-self: flex-start; }
+  #runView { width: 6rem; }
   #result h2 { margin: 0; font-size: 1.125rem; }
   #podium { gap: var(--sp-3); flex-direction: row; flex-wrap: wrap; align-content: safe center; justify-content: center; }
   #winTitle { width: 100%; font-size: 1.75rem; }

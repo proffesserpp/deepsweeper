@@ -1,0 +1,23 @@
+/* The winning run: a small canvas in the result card. Its colours come from tokens.css through playRun (JS). */
+
+.replay {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.replay canvas {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--r-1);
+  box-shadow: var(--lift-1);
+  animation: replay-in var(--dur-2) var(--ease-out) backwards;
+}
+@keyframes replay-in {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .replay canvas { animation: none; }
+}

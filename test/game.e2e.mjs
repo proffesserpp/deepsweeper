@@ -218,8 +218,17 @@ try {
   assert.equal(v.roster.find(m => m.id === annId).wins, 2)
 
   await host.close()
-  await until(ann, () => /connection lost/i.test(document.querySelector('#errTitle').innerText))
-  await shot(ann, 'lost')
+  // the host leaves: Ann is next in the roster and runs the same race on
+  const race = (await view(ann)).race
+  await Promise.all([ann, late].map(p => until(p, ([id, n]) => {
+    const v = window.__sweep__.view
+    return v?.roster[0].id === id && v.race?.n === n && document.body.dataset.screen === 'race'
+  }, [annId, race.n])))
+  await until(late, t => window.__sweep__.view.race.phase === 'go' && window.__sweep__.view.race.t > t, race.phase === 'go' ? race.t + 500 : 0)
+  v = await view(late)
+  assert.equal(v.race.seed, race.seed, 'same race after the takeover')
+  assert.equal(v.roster.find(m => m.id === annId).wins, 2, 'wins kept')
+  await shot(ann, 'takeover')
   assert.deepEqual(errors, [])
   console.log(transport, 'match ok')
   await Promise.all(context.pages().map(p => p.close()))

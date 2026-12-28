@@ -12,6 +12,10 @@ const isKeyDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 const cnt = (o, k) => (Object.hasOwn(o, k) && isCount(o[k]) ? o[k] : 0);
 
+const GHOST_KEY = 'deepsweep.ghost';
+// `day.ms.body`, see ghost.js; only the time is read here.
+const GHOST = /^[0-9a-z]{1,4}\.([0-9a-z]{1,6})\.[\w-]{1,1400}$/;
+
 // Local calendar day as an integer (days since 1970-01-01), from the local y/m/d only.
 function dayOf(date) {
   return Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
@@ -49,6 +53,15 @@ export function sighting(seed) {
 }
 
 const validDate = (d) => (d instanceof Date && !Number.isNaN(d.getTime()) ? d : new Date());
+
+// The date (local noon) of a daily number; null before day 1 and after tomorrow (a friend further east may be a day ahead).
+export function dateOf(number) {
+  if (!Number.isSafeInteger(number) || number < 1) return null;
+  const n = DAILY_EPOCH + number - 1;
+  if (!(n <= dayOf(new Date()) + 1)) return null;
+  const d = new Date(n * 86400000);
+  return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 12);
+}
 
 export function createLog(store) {
   // Junk, a missing key or a throwing store all read as empty. Unknown fields are dropped on write.
@@ -182,5 +195,28 @@ export function createLog(store) {
     return totalsOf(read().totals);
   }
 
-  return { best, cleared, daily, saveDaily, streak, shareText, saw, sightings, raced, totals };
+  // My best run of one daily board, under its own key. Only the newest day is kept.
+  function ghostEntry() {
+    let data = null;
+    try { data = JSON.parse(store.getItem(GHOST_KEY)); } catch { /* reads as none */ }
+    const m = typeof data?.text === 'string' && GHOST.exec(data.text);
+    return m && isKeyDate(data.key) ? { key: data.key, text: data.text, ms: parseInt(m[1], 36) } : null;
+  }
+
+  function ghost(date) {
+    const e = ghostEntry();
+    return e && e.key === dayInfo(date).key ? e.text : null;
+  }
+
+  function saveGhost(date, text) {
+    const m = typeof text === 'string' && GHOST.exec(text);
+    if (!m) return false;
+    const { key } = dayInfo(date);
+    const old = ghostEntry();
+    if (old && (old.key > key || (old.key === key && old.ms <= parseInt(m[1], 36)))) return false;
+    try { store.setItem(GHOST_KEY, JSON.stringify({ key, text })); } catch { return false; }
+    return true;
+  }
+
+  return { dateOf, ghost, saveGhost, best, cleared, daily, saveDaily, streak, shareText, saw, sightings, raced, totals };
 }
