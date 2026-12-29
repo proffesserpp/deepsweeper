@@ -56,7 +56,9 @@ const POSES = {
   over: { tilt: 0, turn: 0, low: 0, close: 0, wide: 0, veil: 0, from: 1, to: 1.6, dark: .62, air: 0, light: 0 },
   podium: { tilt: .4, turn: .06, low: .08, close: -.34, wide: .3, veil: .8, from: .5, to: 1.3, dark: .3, air: 1, light: .7 },
 };
-const PACE = 15, BLAST = 27, BUBBLES = 10;                        // tiles per second: the light of a clear, the pressure of a boom
+const PACE = 15, BLAST = 27, BUBBLES = 10;                        // tiles per second: the light of a clear, the pressure of a boom (at least)
+// The boom, in seconds: the hit mine holds its breath, everything goes, and THUD later the gas bubble falls in on itself, just as the word lands (style.css, #big.boom).
+const STUN = .07, THUD = .43, CHAIN = .12, SPARKS = 90, SPLINTERS = 3; // CHAIN: how long another mine swells before it goes off too, with so many splinters
 const FRAME = 1 / 60, FAST = 1 / 80;                              // seconds: about 60 pictures a second, on screens quicker than 80 Hz
 const LAMPS = 7, STIRS = 3;                                      // must match the shaders
 
@@ -70,7 +72,7 @@ const back = k => 1 + 1.9 * (k - 1) ** 3 + .9 * (k - 1) ** 2;   // a small overs
 const chance = (i, k) => { const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); }; // per tile, stable
 
 const DOWN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2), turnQ = new THREE.Quaternion(), euler = new THREE.Euler();
-const m4 = new THREE.Matrix4(), quat = new THREE.Quaternion(), axis = new THREE.Vector3(), va = new THREE.Vector3(), vb = new THREE.Vector3();
+const AHEAD = new THREE.Vector3(0, 0, 1), m4 = new THREE.Matrix4(), quat = new THREE.Quaternion(), axis = new THREE.Vector3(), va = new THREE.Vector3(), vb = new THREE.Vector3();
 
 // ---------- shaders ----------
 const SUN = new THREE.Vector3(-.42, 1, -.55).normalize(), LEE = `vec2(${[SUN.x, SUN.z].map(v => (v / Math.hypot(SUN.x, SUN.z)).toFixed(5))})`; // the way the light comes from: the upper left
@@ -122,7 +124,7 @@ void main() {
   gl_Position = projectionMatrix * seen;
 }`;
 const SOLID_FRAG = `
-uniform sampler2D uTops, uMap; uniform vec2 uGrid; uniform vec3 uSun, uWater, uGlint, uEdge, uMine, uWaveC; uniform vec4 uBoom, uWave, uHeart;
+uniform sampler2D uTops, uMap; uniform vec2 uGrid; uniform vec3 uSun, uWater, uGlint, uEdge, uBoomC, uWaveC; uniform vec4 uBoom, uWave, uHeart;
 uniform vec3 uDay, uGlow, uLamp; uniform vec2 uWaveK; uniform float uMurk, uFly, uT, uAlive, uFlow, uSky, uAway, uShine, uRim, uRich; uniform vec3 uRare; uniform vec2 uReach;
 varying vec3 vP, vN, vC; varying vec2 vUv2; varying float vFade;
 #ifdef SEA
@@ -179,7 +181,7 @@ void main() {
       col += uGlow * max(-tilt, 0.) * uAlive * .06; // where no day comes down, the living water lights the stones from below
     #endif
   #endif
-  if (uBoom.w > 0.) { vec3 b = uBoom.xyz - vP; float d2 = dot(b, b); col += uMine * uBoom.w * (.25 + .75 * max(dot(N, b) / sqrt(d2 + .01), 0.)) / (1. + d2 * .22); }
+  if (uBoom.w > 0.) { vec3 b = uBoom.xyz - vP; float d2 = dot(b, b); col += uBoomC * uBoom.w * (.2 + .8 * max(dot(N, b) / sqrt(d2 + .01), 0.)) / (1. + d2 * .42); }
   if (uWave.w > 0.) { float w = length(vP.xz - uWave.xy) - uWave.z; col += uWaveC * uWave.w * exp(-w * w * uWaveK.x) * mix(uWaveK.y, 1., high) * N.y * .5 * step(-3., vP.y); }
   col = mix(col, uWater, max(1. - exp(min(vP.y, 0.) * uMurk * (1. + wall * 2.2)), vFade));
   float a = 1.;
@@ -321,11 +323,19 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(iA.x + position.x * iB.x, iA.y, iA.z - position.y * iB.x * iB.w, 1.);
 }`;
 const MARK_FRAG = `
-uniform vec3 uAbyss; varying vec2 vQ; varying vec3 vC, vK;
+uniform vec3 uAbyss, uHot; uniform sampler2D uGrain; varying vec2 vQ; varying vec3 vC, vK;
 void main() {
   float r = length(vQ), w = fwidth(r) + .001, a; vec3 c = vC;
   if (vK.x < .5) a = 1. - smoothstep(vK.y, 1., r);
   else if (vK.x < 1.5) a = smoothstep(vK.y - w, vK.y, r) * (1. - smoothstep(1. - w, 1., r));
+  else if (vK.x > 5.5) { a = smoothstep(vK.y, 1., r); a = a * a * a * (1. - smoothstep(1. - w, 1., r)); } // a pressure front: sharp outside, soft inside
+  else if (vK.x > 4.5) { // fire that burns out into silt. vK.y: a whole number to tell them apart, plus the age from 0 to 1
+    float age = fract(vK.y); vec2 q = vQ * (.3 - .1 * age) + floor(vK.y) * .37;
+    float n = texture2D(uGrain, q).a * .6 + texture2D(uGrain, q * 2.3 + .4).a * .4, vein = texture2D(uGrain, q * 3.1 + (n - .5) * .25 - age * .2).r;
+    float edge = r + (n - .5) * 1.1, heat = 1.25 - age * 2.1 - edge * .75 + min(vein, .7) * .35;
+    c = mix(mix(uAbyss, vC, .16), vC, smoothstep(.05, .35, heat)); c = mix(c, uHot, smoothstep(.35, .62, heat)); c = mix(c, vec3(1.), smoothstep(.62, .95, heat));
+    a = (1. - smoothstep(.5, .92, edge)) * (1. - smoothstep(.95, 1., r)) * smoothstep(age * 1.3 - .5, age * 1.3 - .1, 1.1 - n) * (1. - smoothstep(.6, 1., age));
+  }
   else if (vK.x > 3.5) a = (1. - smoothstep(1. - w, 1., r)) * (.12 + .6 * smoothstep(.6, .95, r)) + .9 * (1. - smoothstep(.12, .26, length(vQ - vec2(-.38, .42))));
   else if (vK.x > 2.5) { a = max(1. - r * r, 0.); a = min(a * a * (1. + vK.y), 1.); }
   else {
@@ -422,14 +432,14 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     return new THREE.Color(probe.fillStyle);
   };
   const INK = [null, 1, 2, 3, 4, 5, 6, 7, 8].map(n => n && token('--n' + n));
-  const C = { shock: token('--mine').lerp(token('--text'), .55), silt: new THREE.Color('#4d5a5c'), mine: token('--mine'), clear: token('--clear'), text: token('--text'), chip: token('--stroke') };
+  const C = { shock: token('--mine').lerp(token('--text'), .55), silt: new THREE.Color('#4d5a5c'), mine: token('--mine'), hot: token('--n5'), clear: token('--clear'), text: token('--text'), chip: token('--stroke') };
 
   // ---------- shared uniforms: one object each, so every material follows ----------
   const tops = new Float32Array(SIDE * SIDE).fill(-20);
   const topsTex = new THREE.DataTexture(tops, SIDE, SIDE, THREE.RedFormat, THREE.FloatType); topsTex.needsUpdate = true;
   const U = {
     uT: { value: 0 }, uTops: { value: topsTex }, uGrain: { value: bakeGrain() }, uGrid: { value: new THREE.Vector2(1, 1) }, uSun: { value: SUN.clone() },
-    uMine: { value: C.mine }, uWaveC: { value: C.clear.clone() }, uWaveK: { value: new THREE.Vector2(.5, 1) },
+    uBoomC: { value: C.mine.clone() }, uWaveC: { value: C.clear.clone() }, uWaveK: { value: new THREE.Vector2(.5, 1) },
     uBoom: { value: new THREE.Vector4(0, 0, 0, 0) }, uWave: { value: new THREE.Vector4(0, 0, 0, 0) }, uFly: { value: 0 }, uSpan: { value: new THREE.Vector2(10, 10) },
     uPx: { value: 30 }, uEye: { value: 40 }, uDrift: { value: 0 }, uFlow: { value: 0 }, uRush: { value: 0 }, uFall: { value: 0 }, uUnder: { value: new THREE.Vector2() }, uAway: { value: 0 }, uRich: { value: 1 }, uRare: { value: new THREE.Vector3() }, uReach: { value: new THREE.Vector2() },
     uVeil: { value: new THREE.Vector3(0, 1, 2) }, uAir: { value: 0 }, uParty: { value: 0 }, uShafts: { value: 0 },
@@ -459,7 +469,7 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   const flagCanvas = document.createElement('canvas'); flagCanvas.width = 260; flagCanvas.height = 200;
   const flagTex = new THREE.CanvasTexture(flagCanvas); flagTex.colorSpace = THREE.SRGBColorSpace; flagTex.anisotropy = 4;
   const cloths = many('FlagCloths', clothGeometry(), solid(.55, { CLOTH: '' }, { uMap: { value: flagTex } }), MAX);
-  const CHIPS = 54, chip = new THREE.OctahedronGeometry(.5, 0);
+  const CHIPS = SPARKS + SPLINTERS * Math.max(...Object.values(SIZES).map(s => s.mines)), chip = new THREE.OctahedronGeometry(.5, 0);
   chip.setAttribute('color', new THREE.BufferAttribute(new Float32Array(chip.attributes.position.count * 3).fill(1), 3));
   const chips = many('Chips', chip, looseMat, CHIPS); chip.dispose();
 
@@ -528,14 +538,14 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     m.userData = { life, lights, salt }; m.visible = false;
     return m;
   }
-  const marks = markSheet(32, { uAbyss: U.uAbyss });
+  const marks = markSheet(112, { uAbyss: U.uAbyss, uHot: { value: C.hot }, uGrain: U.uGrain });
   add('Marks', marks.mesh, 3);
 
   // ---------- board state ----------
   const airX = new Float32Array(BUBBLES), airZ = new Float32Array(BUBBLES), airAt = new Float32Array(BUBBLES).fill(-9); // bubbles: where from, since when
   let board = null, field = null, cells = 0, cols = 1, rows = 1, turned = false;
   let time = 0, busy = 0, calm = calmQuery.matches, hovered = -1, pressed = -1;
-  let boomAt = -1, boomCell = -1, waveAt = -1, ringX = 0, ringZ = 0, nopeAt = -1, nopeCell = -1;
+  let boomAt = -1, boomCell = -1, rush = BLAST, waveAt = -1, ringX = 0, ringZ = 0, nopeAt = -1, nopeCell = -1;
   const f32 = () => new Float32Array(MAX);
   const X = f32(), Z = f32(), Y = f32(), inkX = f32(), inkZ = f32(), from = f32(), start = f32(), span = f32(), lift = f32(), flagAt = f32();
   const colOf = i => (turned ? Math.floor(i / board.w) : i % board.w);
@@ -656,10 +666,11 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     const k = 1 - Math.exp(-dt * 3);
     driftX += ((calm ? 0 : aimX) - driftX) * k; driftZ += ((calm ? 0 : aimZ) - driftZ) * k;
     eyeX = driftX * eyeH * .045; eyeZ = eyeH * look.lean + driftZ * eyeH * .035;
-    const jolt = boomAt < 0 || calm ? 0 : Math.exp(-(time - boomAt) * 7) * .3;
+    const bang = time - boomAt - STUN, hitBy = (at, k) => (bang < at ? 0 : Math.exp((at - bang) * k)), jolts = boomAt >= 0 && !calm;
+    const jolt = jolts ? .42 * hitBy(0, 7) + .16 * hitBy(THUD, 9) : 0, punch = jolts ? 1 + (bang < 0 ? .035 * (1 + bang / STUN) : .035 * hitBy(0, 5) + .015 * hitBy(THUD, 7)) : 1;
     const jx = Math.sin(time * 71) * jolt, jz = Math.sin(time * 93 + 1) * jolt;
     follow(dt);
-    const away = moving || POSES[place]?.air > 0, lens = 1 - cam.wide, high = eyeH * lens, back = eyeZ * lens, t = tile + off.tile, mx = midX + off.midX, my = midY + off.midY + cam.low * H; // in a race lens is exactly 1 and every offset 0
+    const away = moving || POSES[place]?.air > 0, lens = 1 - cam.wide, high = eyeH * lens, back = eyeZ * lens, t = (tile + off.tile) * punch, mx = midX + off.midX, my = midY + off.midY + cam.low * H; // in a race lens is exactly 1 and every offset 0
     const near = high * (away ? .12 : .5), s = near / high;
     camera.position.set(eyeX, high, back); camera.quaternion.copy(DOWN);
     camera.projectionMatrix.makePerspective((-mx / t + jx - eyeX) * s, ((W - mx) / t + jx - eyeX) * s,
@@ -758,7 +769,8 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
         cheer(ev.big ? 5 : 2.2); if (ev.big) { rings = 2; ringAt = time + .9; } wake(2.2); break;
       case 'boom':
         boomAt = time; boomCell = ev.i ?? board.mines.indexOf(1); ringX = X[boomCell]; ringZ = Z[boomCell]; wake(1.6); // which mine got a rival is not known
-        sendRing(ringX, ringZ, C.shock, { pace: BLAST, last: .95, power: .6, wide: 1 });
+        rush = Math.max(BLAST, Math.hypot(Math.abs(ringX) + cols / 2, Math.abs(ringZ) + rows / 2) / .55); // from a corner of a large board it has to be quicker to reach everybody in time
+        sendRing(ringX, ringZ, C.shock, { pace: rush, last: .95, power: .9, wide: 1.2 }); ring.at += STUN;
         chips.mesh.count = calm ? 0 : CHIPS;
     }
   }
@@ -772,12 +784,12 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   // calm, dark water behind the words in the middle of the screen, and the light above the board, which stumbles when a mine goes off
   const shade = new THREE.Color(); let gloom = 0, day = 1;
   function drawGloom(dt) {
-    const since = time - boomAt, blown = boomAt >= 0, over = waveAt >= 0 && time - waveAt > .35, want = blown ? .8 : over ? .78 : 0;
+    const since = time - boomAt, blown = boomAt >= 0, over = waveAt >= 0 && time - waveAt > .35, want = blown ? (calm || since > .34 ? .8 : 0) : over ? .78 : 0;
     gloom = lerp(want, gloom, Math.exp(-dt * (want ? 9 : 5)));
     const l = insets?.left || 0, r = insets?.right || 0, t = insets?.top || 0, b = insets?.bottom || 0, w = (W - l - r) / 2 / tile, h = (H - t - b) / 2 / tile;
     if (cam.dark > .01) marks.push(3, panX, .3, panZ, w * 1.25, .6, cam.dark, U.uAbyss.value, h / w * 1.1);
     if (gloom > .01) marks.push(3, panX, .3, panZ, Math.min(w * 1.2, 9.5 * fit / tile), .15, gloom * (1 - cam.dark), shade.copy(U.uAbyss.value).lerp(U.uWater.value, .3), .55);
-    const low = !blown ? 1 : calm ? .7 : 1 - .3 * clamp(since * 3, 0, 1) - .4 * dip(since, .16) - .3 * dip(since, .52);
+    const low = !blown ? 1 : calm ? .7 : 1 - clamp(since * 25, 0, 1) * (.3 + .4 * Math.exp(Math.min(0, STUN - since) * 5)) - .25 * dip(since, STUN + THUD);
     day = blown ? low : lerp(1, day, Math.exp(-dt * 4)); U.uSun.value.copy(SUN).multiplyScalar(day);
   }
 
@@ -795,10 +807,11 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   // thrown outward by the blast, then dragged down by the water. Leaves the pose in m4.
   function thrown(i, y0, seed, weight) {
     const dx = X[i] - ringX, dz = Z[i] - ringZ, r = Math.hypot(dx, dz) || .01;
-    const t = Math.max(0, time - boomAt - r / BLAST), push = weight * 6.5 / (1.5 + r * .42), a = chance(i, seed) * 6.283, late = Math.max(0, t - .2);
-    const go = 1 - Math.exp(-3.4 * t), away = push * go * (.7 + .6 * chance(i, seed + 1));
+    const t = Math.max(0, time - boomAt - STUN - r / rush), push = weight * 7.5 / (1.5 + r * .42), a = chance(i, seed) * 6.283, late = Math.max(0, t - .2);
+    const go = 1 - Math.exp(-3.4 * t), suck = t && .17 * Math.exp(-(((t - THUD) / .13) ** 2)), away = push * (go - suck) * (.7 + .6 * chance(i, seed + 1));
+    const up = go * weight * 15 * Math.exp(-r * .32) * chance(i, seed + 5);
     const ux = dx / r * .85 + Math.cos(a) * .3, uz = dz / r * .85 + Math.sin(a) * .3;
-    va.set(X[i] + ux * away, y0 + go * push * (.6 + 1.1 * chance(i, seed + 2)) - 7.5 * late * late, Z[i] + uz * away);
+    va.set(X[i] + ux * away, y0 + up + go * push * (.6 + 1.1 * chance(i, seed + 2)) - 7.5 * late * late, Z[i] + uz * away);
     quat.setFromAxisAngle(axis.set(uz + .001, (chance(i, seed + 3) - .5) * .8, -ux).normalize(), go * push * (.3 + .5 * chance(i, seed + 4)) + t * .5 * weight);
     return m4.compose(va, quat, vb.set(1, 1, 1));
   }
@@ -844,7 +857,9 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
       tint(tiles, i, glow, glow, glow); tint(tiles, MAX + i, 1, 1, 1);
 
       if (blown && !calm) {
-        if (asTile && !(open && !num)) {
+        if (i === boomCell) { // swells, glows, and is gone
+          const s = since < STUN ? 1 + .3 * since / STUN : 0; stand(tiles, i, x, y + .1, Z[i], s, s, 0); tint(tiles, i, 3, 2.4, 1.8);
+        } else if (asTile && !(open && !num)) {
           thrown(i, y, 20, 1).toArray(tiles.M, i * 16); tiles.F[i] = clamp(since * 1.7 - 1.35, 0, 1);
           flags = drawFlagAt(i, flags, y, true, tiles.F[i]);
         } else hide(tiles, i);
@@ -881,26 +896,62 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     sent(tiles); sent(ledges); sent(digits); sent(poles); sent(cloths);
   }
 
+  // a hot splinter: stretched along its way while it is fast, stone again when it has slowed down
+  function fling(k, x, z, t, reach, size) {
+    const a = chance(k, 1) * 6.283, fast = Math.exp(-5 * t), far = reach * (.25 + .75 * chance(k, 2)) * (1 - fast), s = t > 0 ? size * (.5 + chance(k, 3)) * clamp(1.7 - t * 1.7, 0, 1) : 0;
+    axis.set(Math.cos(a), .3 + 1.2 * chance(k, 4), Math.sin(a)).normalize();
+    va.set(x + axis.x * far, .4 + axis.y * far - 5 * t * t, z + axis.z * far);
+    m4.compose(va, quat.setFromUnitVectors(AHEAD, axis), vb.set(s * .5, s * .5, s * (1 + 5 * fast))).toArray(chips.M, k * 16);
+    const h = clamp(fast * 1.6, 0, 1), c = shade.copy(C.chip).lerp(C.mine, Math.min(1, h * 2)).lerp(C.hot, Math.max(0, h * 2 - 1)), g = 1 + 1.8 * h;
+    tint(chips, k, c.r * g, c.g * g, c.b * g);
+  }
+
   function drawBlast(since) {
-    let n = 0;
+    const bang = since - STUN; let n = 0;
+    if (!calm) for (let k = 0; k < SPARKS; k++) fling(k, ringX, ringZ, bang, 11, .3);
     for (let i = 0; i < cells; i++) if (board.mines[i]) {
-      const hit = i === boomCell, wait = hit ? 0 : .05 + Math.hypot(X[i] - ringX, Z[i] - ringZ) / BLAST; // in the order the pressure reaches them
-      const t = Math.max(0, since - wait), s = calm ? 1 : back(clamp(t / .16, 0, 1)) * (hit ? 1.5 * (1 - clamp(since * 5 - .6, 0, 1)) : 1);
-      const down = calm ? 0 : Math.max(0, t - .3);
-      stand(mines, n, X[i], (calm ? .2 : -.1 + s * .3) - 9 * down * down, Z[i], Math.max(s, 0), Math.max(s, 0), calm ? Math.max(1 - since * 6, clamp(since * 2 - 1, 0, 1)) : clamp(since * 1.7 - 1.35, 0, 1));
-      const c = hit ? 1.5 : 1 + .6 * Math.max(0, 1 - t * 4);
-      tint(mines, n++, c, c, c);
+      const hit = i === boomCell;
+      if (calm) stand(mines, n, X[i], .2, Z[i], 1, 1, Math.max(1 - since * 6, clamp(since * 2 - 1, 0, 1)));
+      else {
+        // the pressure lays the others bare, then they go off too: a chain that runs outwards
+        const wait = Math.hypot(X[i] - ringX, Z[i] - ringZ) / rush + .04, t = hit ? since : bang - wait, pop = hit ? bang : t - CHAIN - .32 * chance(i, 71);
+        const s = hit ? 1.5 * clamp(since / STUN, 0, 1) : t > 0 ? back(clamp(t / .14, 0, 1)) * (1 + .35 * clamp(1 + pop * 9, 0, 1)) : 0, g = hit ? 2.4 : 1 + 2.2 * clamp(1 + pop * 9, 0, 1);
+        stand(mines, n, X[i], .3, Z[i], pop > 0 ? 0 : s, pop > 0 ? 0 : s, 0); tint(mines, n, g, g * .85, g * .7);
+        if (!hit) {
+          for (let j = 0; j < SPLINTERS; j++) fling(SPARKS + n * SPLINTERS + j, X[i], Z[i], pop, 4, .22);
+          if (pop > 0 && pop < .55 && (extra || i & 1)) { // a slow phone gets half of the fires
+            if (pop < .12) marks.push(3, X[i], .3, Z[i], 1.7, .5, .6 * (1 - pop / .12), C.mine);
+            marks.push(5, X[i], .3, Z[i], .5 + 1.2 * out3(clamp(pop / .3, 0, 1)), 1 + i % 23 + pop / .56, 1, C.mine);
+          }
+        }
+      }
+      if (calm) tint(mines, n, 1, 1, 1);
+      n++;
     }
     mines.mesh.count = n; sent(mines);
     if (calm) return;
-    for (let i = 0; i < CHIPS; i++) {
-      const a = chance(i, 1) * 6.283, v = 2 + 9 * chance(i, 2), go = 1 - Math.exp(-3.5 * since), s = (.1 + .2 * chance(i, 3)) * clamp(1.6 - since * 1.5, 0, 1);
-      va.set(ringX + Math.cos(a) * v * go, go * (2 + 9 * chance(i, 4)) - 12 * since * since, ringZ + Math.sin(a) * v * go);
-      m4.compose(va, quat.setFromAxisAngle(axis.set(Math.cos(i), 1, Math.sin(i)).normalize(), since * 9 + i), vb.set(s, s * .6, s)).toArray(chips.M, i * 16);
-      const c = i % 3 ? C.chip : C.mine, g = i % 3 ? 1 : 1.3;
-      tint(chips, i, c.r * g, c.g * g, c.b * g);
+    chips.mesh.count = SPARKS + n * SPLINTERS; sent(chips);
+  }
+
+  // what the blast does to the water: a flash, the fire, the pressure front, then silt and gas
+  function drawFire(since) {
+    const bang = since - STUN;
+    if (bang < 0) return marks.push(3, ringX, .3, ringZ, 1 + 2 * since / STUN, 1, .9, C.text);
+    const go = 1 - Math.exp(-2.6 * bang), thin = clamp(bang * 5, 0, 1) * clamp(2.6 - since * 1.6, 0, 1);
+    for (let i = 0; i < 9 * extra; i++) { // silt hangs in the water where it happened
+      const a = i * 2.4 + chance(i, 51), d = (.4 + 3.4 * chance(i, 52)) * go;
+      marks.push(3, ringX + Math.cos(a) * d, .3, ringZ + Math.sin(a) * d, .7 + (1.6 + 1.6 * chance(i, 53)) * go, 0, .34 * thin, C.silt);
     }
-    sent(chips);
+    if (bang < 1) marks.push(5, ringX, .3, ringZ, 1.2 + 4.6 * out3(clamp(bang / .5, 0, 1)), bang, 1, C.mine);
+    marks.push(3, ringX, .3, ringZ, 7.5, .2, .55 * Math.exp(-bang * 13), shade.copy(C.text).lerp(C.hot, .4));
+    for (const [at, pace, much] of [[0, rush, .6], [THUD, 18, .3]]) {
+      const t = bang - at; if (t > 0) marks.push(6, ringX, .3, ringZ, .5 + t * pace, .72, much * Math.max(0, 1 - t / .6), C.text);
+    }
+    for (let i = 0; i < 14 * extra; i++) { // the gas that is left goes up
+      const k = (bang - THUD * (.5 + .7 * chance(i, 81))) / (.5 + .4 * chance(i, 82)); if (k <= 0 || k >= 1) continue;
+      const a = i * 2.4, d = (.4 + 2.6 * chance(i, 83)) * (.5 + k);
+      marks.push(4, ringX + Math.cos(a) * d + Math.sin(k * 9 + i) * .15, .5 + 6 * k, ringZ + Math.sin(a) * d - k * 1.4, (.12 + .3 * chance(i, 84)) * (.6 + .6 * k), 0, .8 * Math.min(1, k * 6) * Math.min(1, (1 - k) * 4), U.uGlow.value);
+    }
   }
 
   // ---------- the slow life below ----------
@@ -1057,21 +1108,15 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     water.material = rare || U.uAlive.value + U.uRush.value + flowing > .01 ? living : plain;
     snowGeo.setDrawRange(0, Math.round((SNOW + GLOWING * Math.min(1, U.uAlive.value + U.uRush.value + U.uParty.value)) * (.4 + .6 * U.uRich.value)));
     const since = time - boomAt, blast = boomAt >= 0;
-    U.uFly.value = blast && !calm ? clamp(since * 8, 0, 1) : 0;
-    U.uBoom.value.set(ringX, 1.2, ringZ, blast && !calm ? 7 * Math.exp(-since * 5) : 0);
+    const bang = since - STUN;
+    U.uFly.value = blast && !calm ? clamp(bang * 8, 0, 1) : 0;
+    U.uBoom.value.set(ringX, 1.2, ringZ, !blast || calm ? 0 : bang < 0 ? 4 * since / STUN : 11 * Math.exp(-bang * 6)); // white hot, then coral
+    if (blast) U.uBoomC.value.copy(C.text).lerp(C.hot, clamp(bang * 9, 0, 1)).lerp(C.mine, clamp(bang * 5, 0, 1));
     drawCheer(dt); drawRing();
     if (board) {
       if (hover !== hovered || press !== pressed) { hovered = hover; pressed = press; wake(.3); }
       if (!sinkOld() && (time <= busy || !dt)) drawCells(dt, hover, press);
-      if (blast && !calm) {
-        const f = clamp(since / .24, 0, 1), go = 1 - Math.exp(-2.6 * since), thin = clamp(since * 5, 0, 1) * clamp(2.6 - since * 1.6, 0, 1);
-        for (let i = 0; i < 9 * extra; i++) { // silt hangs in the water where it happened
-          const a = i * 2.4 + chance(i, 51), d = (.4 + 3.4 * chance(i, 52)) * go;
-          marks.push(3, ringX + Math.cos(a) * d, .3, ringZ + Math.sin(a) * d, .7 + (1.6 + 1.6 * chance(i, 53)) * go, 0, .34 * thin, C.silt);
-        }
-        marks.push(3, ringX, .3, ringZ, .8 + 2.4 * out3(f), .3, .8 * (1 - f * f), C.mine);
-        marks.push(1, ringX, .3, ringZ, .5 + since * BLAST, 1 - .16 / (.5 + since * BLAST), .22 * Math.max(0, 1 - since / .6), C.text);
-      }
+      if (blast && !calm) drawFire(since);
       if (cursor >= 0 && cursor < cells && !blast) marks.push(2, X[cursor], .02, Z[cursor], .66 + (calm ? 0 : Math.sin(time * 4) * .02), Math.max(.075, 1.4 / tile), 1, C.text);
     }
     U.uShafts.value = .3 * Math.max(U.uSky.value, cam.light) * extra * (1 + cam.air * .5); shafts.visible = U.uShafts.value > .01;
@@ -1080,8 +1125,8 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     renderer.render(scene, camera);
   }
 
-  // both shaders the first dive needs are built now, not in the middle of it
-  const warm = new THREE.Group(); warm.add(new THREE.Mesh(water.geometry, living), new THREE.Points(snowGeo, haloOf({ ...U, uSway: { value: axis }, uShine: { value: 1 } })));
+  // the shaders the first dive and the first boom need are built now, not in the middle of them
+  const warm = new THREE.Group(); warm.add(new THREE.Mesh(water.geometry, living), new THREE.Mesh(marks.mesh.geometry, marks.mesh.material), new THREE.Points(snowGeo, haloOf({ ...U, uSway: { value: axis }, uShine: { value: 1 } })));
   renderer.compile(warm, camera, scene);
 
   resize();

@@ -306,7 +306,7 @@ body.daily .react { display: none; }
 /* each runs a little past its own end, so the next one always arrives before it could come back */
 #big.count.in span { animation: beat 1150ms linear; }
 #big.go.in { animation: beat 760ms linear; }
-#big.boom.in { animation: hit 1650ms linear; }
+#big.boom.in { animation: hit 1310ms linear 340ms backwards; } /* the blast first, then the word: it lands when the gas bubble falls in, THUD in js/render.js */
 #big.clear.in { animation: surge var(--dur-3) var(--ease-out); }
 
 #callout, #sight, #keys, #watchNote { background: var(--stone); box-shadow: var(--lit), 3px 8px 16px var(--drop); font-size: var(--fs-label); font-weight: 600; }
@@ -414,7 +414,7 @@ kbd:first-child { margin-left: 0; }
 @keyframes shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @keyframes beat { 0% { opacity: 0; transform: scale(1.32); animation-timing-function: var(--ease-out); } 24% { opacity: 1; transform: none; } 66% { opacity: 1; transform: scale(.97); animation-timing-function: var(--ease-sink); } 100% { opacity: 0; transform: scale(.8); } }
-@keyframes hit { 0% { opacity: 0; transform: scale(1.5); animation-timing-function: var(--ease-out); } 14% { opacity: 1; transform: none; } 82% { opacity: 1; transform: scale(.985); } 100% { opacity: 0; transform: translateY(24px) scale(.95); } }
+@keyframes hit { 0% { opacity: 0; transform: scale(2.2) rotate(-3deg); animation-timing-function: cubic-bezier(.5, 0, .9, .6); } 11% { opacity: 1; transform: scale(.93); } 16% { transform: scale(1.035); } 22% { transform: none; } 80% { opacity: 1; transform: scale(.985); } 100% { opacity: 0; transform: translateY(24px) scale(.94); } }
 
 #mode #bZoom { flex: 0 0 56px; }
 #mode #bZoom[aria-pressed="true"] { background: var(--stone); color: var(--text); transform: none; box-shadow: var(--lit); }
