@@ -61,7 +61,8 @@ body.watching #mode, body.watching #mine-progress { display: none; }
 /* the title is the poster: pale slabs, cut thick, lit from the upper left */
 .mast { margin-right: calc(-1 * var(--bleed)); }
 .mast h1 {
-  font-size: clamp(3.25rem, min(8.4vw, 14.5vh), 8.25rem); font-weight: 700; letter-spacing: -.035em; line-height: .85; margin-left: -.05em;
+  overflow-wrap: normal; /* never "Swee-p" */
+  font-size: clamp(3.25rem, min(8.4vw, 14.5vh), 7.25rem); font-weight: 700; letter-spacing: -.035em; line-height: .85; margin-left: -.05em;
   text-shadow: .008em .012em 0 #a9bcc3, .014em .028em 0 #6f878f, .02em .044em 0 #4d656e, .026em .06em 0 #33474f, .06em .14em .16em rgb(var(--dark) / .75);
 }
 .mast h1 span { display: block; }
