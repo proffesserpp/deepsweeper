@@ -203,13 +203,31 @@ svg#qrArt { width: min(22.5rem, 100vw - 4rem, 100dvh - 11rem); height: auto; asp
 #stage > #mySay { align-self: end; margin-bottom: calc(var(--sp-6) + var(--sp-4) + var(--safe-b)); }
 #mySay .say { position: static; translate: none; display: block; padding: var(--sp-1) var(--sp-3); font-size: var(--fs-label); }
 .head, .leaveRow { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
-.head h3 { font-size: 1.125rem; }
+.head h3 { margin-right: auto; font-size: 1.125rem; }
 .leaveRow { justify-content: center; }
 [popover]#reactions { position: fixed; inset: auto; margin: 0; width: min(21rem, 100% - 16px); padding: var(--sp-2); border: 0; border-radius: var(--r-3); background: var(--stone-low); box-shadow: var(--lift-2); grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
 #reactions:popover-open { display: grid; animation: tile var(--dur-2) var(--ease-out) backwards; }
 @supports not selector(:popover-open) { #reactions { display: grid; z-index: 9; } }
 #reactions .btn { min-height: 44px; padding: var(--sp-1); font-size: var(--fs-label); white-space: nowrap; box-shadow: var(--lit), 0 2px 0 var(--side); }
 body.daily .react { display: none; }
+#voiceBox { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+#voiceBox:empty { display: none; }
+#voiceBox .btn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#voiceBox .btn:only-child, #reactions > .sound { grid-column: 1 / -1; }
+#reactions > .sound { display: none; }
+@media (max-width: 599px) and (orientation: portrait), (max-height: 540px) and (orientation: landscape) {
+  .tools:has(.voice:not([hidden])) .sound { display: none; }
+  [data-screen="race"] #reactions:has(#voiceBox:not(:empty)) > .sound { display: inline-flex; }
+}
+
+/* voice: the slab turns pale while others can hear me, and a green ring means somebody is talking */
+.voice .off { display: none; }
+.voice.in:not(.live) .off { display: inline; }
+.voice.live { background: var(--stone-pale); color: var(--on-action); box-shadow: var(--slab-pale); }
+.voice.talk, .talk img { outline: 3px solid var(--clear); outline-offset: 2px; }
+.talk img { border-radius: 22%; }
+#rivals .talk img { outline-width: 2px; outline-offset: 1px; }
+#rivals .hot.talk img { outline-color: #1d7a57; }
 
 /* race HUD: time, numbers and rivals float in the water, no box around them */
 #hud { position: fixed; inset: 0; pointer-events: none; }
@@ -231,7 +249,7 @@ body.daily .react { display: none; }
 #place.loss { animation: loss 900ms var(--ease-out); }
 #mine-progress { height: 8px; border-radius: var(--r-pill); background: var(--pressed); box-shadow: var(--sunk); overflow: hidden; flex: none; }
 #mine-progress i { display: block; height: 100%; border-radius: inherit; background: var(--clear); transform: scaleX(0); transform-origin: left; transition: transform var(--dur-3) var(--ease-out); }
-.tools { display: flex; gap: var(--sp-2); margin-top: auto; }
+.tools { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: auto; }
 
 #rivals { display: flex; flex-direction: column; gap: 8px; min-height: 0; margin: 0 -6px; padding: 2px 6px 14px; overflow: hidden auto; scrollbar-width: none; pointer-events: auto; }
 #rivals li {

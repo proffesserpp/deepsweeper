@@ -39,3 +39,6 @@ export const lock = secret => btoa(String.fromCharCode(...sha256(new TextEncoder
   .replaceAll('+', '-').replaceAll('/', '_').slice(0, 22)
 
 export const isLock = v => typeof v === 'string' && /^[\w-]{22}$/.test(v)
+
+// A player's id in the voice chat, made in voice.js. Short, because eight of them ride in every View.
+export const isVoice = v => typeof v === 'string' && /^[a-z2-7]{12}$/.test(v)

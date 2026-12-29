@@ -252,12 +252,12 @@ test('the View fits net.js: 8 runners, large board, worst names and ids', () => 
   h.peers(new Map(friends.map(id => [id, { name: '漢'.repeat(12), flag: 'bubble', say }])))
   h.start(1e12, 0xffffffff)
   let v = h.tick(1e12 + COUNTDOWN)
-  send(h, friends, Object.fromEntries(friends.map(id => [id, rep(v, 599999.4, { say, lock: lock(id) })])))
-  h.report(rep(v, 599999, { say, lock: lock('mine') }))
+  send(h, friends, Object.fromEntries(friends.map(id => [id, rep(v, 599999.4, { say, lock: lock(id), voice: id[0].replace(/[01]/, 'z').repeat(6) + (id[0] === '0' ? 'aaaaaa' : 'bbbbbb') })])))
+  h.report(rep(v, 599999, { say, lock: lock('mine'), voice: 'c'.repeat(12) }))
   h.tick(1e12 + COUNTDOWN + 600000)
   v = h.tick(1e12 + COUNTDOWN + 600000 + GRACE)
   assert.equal(v.race.phase, 'over')
-  assert.ok(v.roster.every(m => m.say && m.lock), 'all 8 said something and have a lock')
+  assert.ok(v.roster.every(m => m.say && m.lock && m.voice), 'all 8 said something, have a lock and are in the voice chat')
   for (const r of v.roster) { r.wins = 3; r.away = true }
   v.screen = 'podium'
   v.awards = v.roster.map(m => [m.id, 'untouched', 599999])
@@ -907,4 +907,26 @@ test('takeover: any junk as the last View makes a host that works', () => {
     for (let n = 0; n < 1 + i % 4; n++) view = spoil(view)
     try { use({ view, at: 1, past: [spoil(pod)] }) } catch (e) { e.message = JSON.stringify(view) + '\n' + e.message; throw e }
   }
+})
+
+test('voice ids: only well formed ones, one owner each, gone with their owner, kept by the next host', () => {
+  const A = 'a'.repeat(12), B = 'b'.repeat(12)
+  const h = createHost({ id: 'h', name: 'H', flag: 'bubble' })
+  const seen = () => Object.fromEntries(h.tick(1000).roster.map(m => [m.id, m.voice]))
+  const peers = (ann, bob) => h.peers(new Map([['ann', { name: 'Ann', voice: ann }], ...(bob === null ? [] : [['bob', { name: 'Bob', voice: bob }]])]))
+  h.report({ voice: A })
+  peers(B, undefined)
+  assert.deepEqual(seen(), { h: A, ann: B, bob: undefined })
+  peers(B, A) // the host's id is taken
+  assert.deepEqual(seen(), { h: A, ann: B, bob: undefined })
+  for (const junk of ['deep-sweep-v1-BCDF', 'A'.repeat(12), 'a'.repeat(13), 7, {}, ['a']]) { peers(junk, B); assert.deepEqual(seen(), { h: A, ann: undefined, bob: B }) }
+  peers(B, null)
+  h.report({}) // left the voice chat
+  peers(B, null) // Bob had B until the last message
+  const view = h.tick(1100)
+  assert.deepEqual(view.roster.map(m => m.voice), [undefined, B, undefined])
+  assert.ok(view.roster[2].away)
+  const next = createHost({ id: 'ann', name: 'Ann', flag: 'bubble' }, { view: { ...view, roster: view.roster.map((m, i) => i === 0 ? { ...m, voice: A } : m) }, at: 1200, past: [] })
+  const after = Object.fromEntries(next.tick(1200).roster.map(m => [m.id, m.voice]))
+  assert.deepEqual(after, { ann: B, h: undefined, bob: undefined })
 })

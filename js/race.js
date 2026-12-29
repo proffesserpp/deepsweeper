@@ -4,7 +4,7 @@ import { SIZES, makeBoard, createField, progress, packOpen, unpackOpen } from '.
 import { createBot } from './bots.js'
 import { BOT_NAMES, BOT_SAYS, REACTIONS } from './content.js'
 import { FLAGS } from './flags.js'
-import { lock, isLock } from './seat.js'
+import { lock, isLock, isVoice } from './seat.js'
 
 export const MAX_PLAYERS = 8, WINS = 3, COUNTDOWN = 3000, GRACE = 1200, OVER = 7000, RESTART = 1500
 const TRUST = 2000, BOT_STEP = 100
@@ -37,6 +37,7 @@ function readRoster(view) {
     const m = { id: p.id, name: cleanName(p.name), flag: cleanFlag(p.flag), bot: [0, 1, 2].includes(p.bot) ? p.bot : null, wins: int(p.wins, 0, WINS), say: isSay(p.say) ? [...p.say] : null }
     if (m.bot === null && p.away === true) m.away = true
     if (m.bot === null && isLock(p.lock) && !out.some(o => o.lock === p.lock)) m.lock = p.lock
+    if (m.bot === null && !m.away && isVoice(p.voice) && !out.some(o => o.voice === p.voice)) m.voice = p.voice
     out.push(m)
   }
   return out
@@ -96,6 +97,8 @@ export function createHost(me, from) {
 
   // The lock on a seat is in every View; the secret that opens it is only ever told to the host, once.
   const claim = (m, l) => { if (isLock(l) && !spent.has(l) && !roster.some(o => o.lock === l)) m.lock = l }
+  // Where to call somebody who is in the voice chat. Nobody gets an id that is already another's.
+  const speak = (m, v) => { if (isVoice(v) && !roster.some(o => o !== m && o.voice === v)) m.voice = v; else delete m.voice }
   function opened(d) {
     const locks = list(d.keys).slice(0, 2).filter(k => typeof k === 'string' && k.length <= 64).map(lock)
     return roster.slice(1).find(m => m.lock && locks.includes(m.lock))
@@ -120,9 +123,11 @@ export function createHost(me, from) {
         delete m.away
         if (r) r.gone = false
         claim(m, d.lock)
+        speak(m, d.voice)
       } else if (!waiting.has(m.id)) {
         if (!away.has(m.id)) away.set(m.id, null)
         m.away = true
+        delete m.voice
         if (r) r.gone = true
       }
     }
@@ -139,6 +144,7 @@ export function createHost(me, from) {
       picks.set(id, cleanFlag(d.flag))
       const m = { id, name: cleanName(d.name), flag: null, bot: null, wins: 0, say: null }
       claim(m, d.lock)
+      speak(m, d.voice)
       roster.splice(at < 0 ? roster.length : at, 0, m)
     }
     dealFlags()
@@ -364,7 +370,7 @@ export function createHost(me, from) {
     const people = readRoster(view), self = people.find(m => m.id === me.id), lost = people[0]
     if (self) Object.assign(roster[0], self, { name: roster[0].name, bot: null })
     delete roster[0].away
-    if (lost && lost !== self && lost.bot === null) lost.away = true
+    if (lost && lost !== self && lost.bot === null) { lost.away = true; delete lost.voice }
     const rank = m => m.bot !== null ? 2 : m === lost ? 1 : 0
     roster.push(...people.filter(m => m !== self).sort((a, b) => rank(a) - rank(b)).slice(0, MAX_PLAYERS - 1))
     for (const m of roster) {
@@ -443,7 +449,7 @@ export function createHost(me, from) {
       }
       sync()
     },
-    report(rep) { if (rep) { mine = rep; inbox.set(me.id, rep); waiting.delete(me.id); claim(roster[0], rep.lock) } },
+    report(rep) { if (rep) { mine = rep; inbox.set(me.id, rep); waiting.delete(me.id); claim(roster[0], rep.lock); speak(roster[0], rep.voice) } },
     start(now, seed) {
       if (screen === 'race') return
       for (const m of roster) m.wins = 0

@@ -307,7 +307,7 @@ const MAX_CALLS = 3       // of those, how many may wait under one id
 const RATE = 60, BURST = 120 // messages per second accepted from one peer
 
 let loading
-function loadPeer() {
+export function loadPeer() {
   if (window.Peer) return Promise.resolve()
   return loading ??= new Promise((ok, no) => {
     const el = document.createElement('script')
@@ -318,7 +318,7 @@ function loadPeer() {
   })
 }
 
-function openPeer(id, ms = WAIT) {
+export function openPeer(id, ms = WAIT) {
   return new Promise((ok, no) => {
     const peer = new window.Peer(id, { debug: 0, ...globalThis.SWEEP_PEER_OPTS })
     const timer = setTimeout(() => done(new NetError('unavailable')), ms)
@@ -336,7 +336,7 @@ function openPeer(id, ms = WAIT) {
 }
 
 // Losing the broker doesn't touch open data channels; keep retrying, while the id is wanted, so new players can still join.
-function keepBroker(peer, wanted = () => true) {
+export function keepBroker(peer, wanted = () => true) {
   let timer, delay = 1000
   peer.on('open', () => { delay = 1000 })
   peer.on('disconnected', () => {

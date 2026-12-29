@@ -2,7 +2,7 @@ import { SIZES, makeBoard, createField, act, progress, packOpen, unpackOpen, ded
 import { SKILLS } from './bots.js';
 import { WINS, RESTART, MAX_PLAYERS, COUNTDOWN, createHost, raceEvents } from './race.js';
 import { hostRoom, joinRoom } from './net.js';
-import { lock } from './seat.js';
+import { lock, isVoice } from './seat.js';
 import { BOT_NAMES, TIPS, DEPTHS, REACTIONS, SIGHTINGS, awardLine, callout, coachLine } from './content.js';
 import { explain } from './coach.js';
 import { createRecap, coachCard } from './recap.js';
@@ -444,7 +444,7 @@ function updateMine() {
 }
 
 const report = () => ({
-  name: myName(), flag: myFlag, say: mySay, lock: lock(keep.seat), ...(keep.old.length && { keys: keep.old }),
+  name: myName(), flag: myFlag, say: mySay, lock: lock(keep.seat), voice: voice?.id, ...(keep.old.length && { keys: keep.old }),
   n: L?.field ? L.n : 0, k: L?.k ?? 1, open: L?.field ? packOpen(L.field.open) : '', ms: L?.ms ?? 0,
 });
 
@@ -732,7 +732,7 @@ let rosterKey = '';
 function renderLobby(v) {
   const boss = mode !== 'client', online = mode !== 'solo';
   const best = log.best(v.size);
-  const key = JSON.stringify([mode, v.size, best, v.roster.map((p) => [p.id, p.name, p.flag, p.bot, p.away])]);
+  const key = JSON.stringify([mode, v.size, best, v.roster.map((p) => [p.id, p.name, p.flag, p.bot, p.away, !!p.voice])]);
   if (key === rosterKey) return;
   rosterKey = key;
   text('#best', best ? `Your best on ${v.size}: ${clock(best)}` : '');
@@ -760,7 +760,7 @@ function renderLobby(v) {
     li.style.setProperty('--i', here.size ? 0 : i);
     const role = p.bot !== null ? 'Bot' : online && i === 0 ? (you ? 'You, hosting' : 'Host') : you ? 'You' : 'Friend';
     li.classList.toggle('away', !!p.away);
-    who.append(el('b', '', p.name), el('small', '', p.away ? 'Away' : role));
+    who.append(el('b', '', p.name), el('small', '', p.away ? 'Away' : p.voice ? `${role}, in voice` : role));
     li.append(badge(p.flag), who);
     if (p.bot !== null && !boss) li.append(el('small', '', SKILLS[p.bot]));
     if (p.bot !== null && boss) {
@@ -1006,7 +1006,7 @@ addEventListener('pointerdown', (e) => {
 for (const b of $$('.react')) b.addEventListener('click', () => {
   if (noPop) pop.hidden = !pop.hidden;
   // open beside the button that asked, above it when it sits low
-  const r = b.getBoundingClientRect(), w = Math.min(336, innerWidth - 16), h = 112;
+  const r = b.getBoundingClientRect(), w = Math.min(336, innerWidth - 16), h = 112 + 52 * (Math.ceil(voiceBox.childElementCount / 2) + (getComputedStyle(boxSound).display !== 'none'));
   pop.style.left = `${clamp(r.left, 8, innerWidth - w - 8)}px`;
   pop.style.top = `${clamp(r.top > innerHeight / 2 ? r.top - h - 8 : r.bottom + 8, 8, innerHeight - h - 8)}px`;
 });
@@ -1015,6 +1015,110 @@ addEventListener('keydown', (e) => {
   if (e.target.matches?.('input:not([type=radio])') || document.body.dataset.screen === 'menu') return;
   react(Number(e.key) - 1);
 });
+
+/* ---------- voice chat: off until I tap the microphone, only between browsers ---------- */
+
+let voice = null, micOn = true, joiningVoice = false, voiceKey = '';
+// shortcut: keyed by lock, which outlives a new host but not a refresh of theirs, upgrade when somebody abuses that
+const hushed = new Set();
+const unreached = new Set(); // voice ids I was told about
+const canTalk = () => online() && !window.claude?.use && !!navigator.mediaDevices?.getUserMedia;
+const voiceBox = pop.appendChild(el('div'));
+voiceBox.id = 'voiceBox';
+// On a phone there is no room for a fourth button in the race: the sound switch moves in here, see style.css.
+const boxSound = pop.appendChild(el('button', 'btn sound'));
+boxSound.type = 'button';
+boxSound.append(el('span', 'label'));
+const talkers = () => (view?.roster ?? []).filter((p) => p.voice && p.id !== myId());
+
+async function tapVoice() {
+  if (voice) { voice.setMic(micOn = !micOn); return paintVoice(); }
+  if (joiningVoice || !canTalk()) return;
+  const mine = attempt;
+  joiningVoice = true;
+  try {
+    const { joinVoice } = await import('./voice.js');
+    const v = await joinVoice(() => { leaveVoice(); tellVoice(); toast('Your microphone went away, so voice is off.'); });
+    if (mine !== attempt) return v.close();
+    voice = v;
+    toast('Voice is on. Everybody in voice can hear you.');
+    tellVoice();
+  } catch (e) {
+    console.warn(e);
+    if (mine === attempt) toast({ NotAllowedError: 'Your browser blocked the microphone. Allow it for this site, then try again.', NotFoundError: 'No microphone found.' }[e?.name] ?? 'Voice could not connect. The race goes on without it.');
+  } finally { joiningVoice = false; paintVoice(); }
+}
+
+function leaveVoice() {
+  voice?.close();
+  voice = null;
+  micOn = true;
+  paintTalk(new Set());
+}
+
+// The others learn where to call me from my next report; this sends it now.
+function tellVoice() {
+  if (host) sync();
+  else session?.publish(report());
+  paintVoice();
+}
+
+function hush(p) {
+  const key = p.lock ?? p.id;
+  if (!hushed.delete(key)) hushed.add(key);
+  voice?.mute(p.voice, hushed.has(key));
+  paintVoice();
+}
+
+function hearVoices(prev) {
+  const others = talkers();
+  if (voice) {
+    for (const p of others) voice.mute(p.voice, hushed.has(p.lock ?? p.id));
+    voice.sync(others.map((p) => p.voice));
+    const p = others.find((o) => voice.blocked(o.voice) && !unreached.has(o.voice));
+    if (p) { unreached.add(p.voice); toast(`You and ${p.name} can't hear each other. One of your networks may block voice.`); }
+  }
+  for (const p of others) {
+    const was = prev?.roster.find((o) => o.id === p.id);
+    if (was && !was.voice && canTalk()) toast(`${p.name} is in voice chat.${voice ? '' : ' Tap the microphone to join.'}`);
+  }
+  paintVoice();
+}
+
+// The buttons, and the part of the phrase box with everybody's switch. Called with every View, so it only draws news.
+function paintVoice() {
+  const others = voice ? talkers() : [], can = canTalk();
+  const key = JSON.stringify([can, !!voice, micOn, others.map((p) => [p.id, p.name, hushed.has(p.lock ?? p.id)])]);
+  if (key === voiceKey) return;
+  voiceKey = key;
+  for (const b of $$('.voice')) {
+    b.hidden = !can;
+    b.classList.toggle('in', !!voice);
+    b.classList.toggle('live', !!voice && micOn);
+    b.setAttribute('aria-label', !voice ? 'Join voice chat' : micOn ? 'Mute your microphone' : 'Unmute your microphone');
+  }
+  const focused = document.activeElement?.dataset?.mute;
+  const button = (label, fn) => { const b = el('button', 'btn', label); b.type = 'button'; b.addEventListener('click', fn); return b; };
+  voiceBox.replaceChildren(...(!can ? [] : !voice ? [button('Join voice chat', () => { closePop(); tapVoice(); })] : [
+    ...others.map((p) => {
+      const b = button(`${hushed.has(p.lock ?? p.id) ? 'Unmute' : 'Mute'} ${p.name}`, () => hush(p));
+      b.dataset.mute = p.id;
+      return b;
+    }),
+    button('Leave voice', () => { closePop(); leaveVoice(); tellVoice(); }),
+  ]));
+  if (focused) $(`[data-mute="${focused}"]`)?.focus();
+}
+
+function paintTalk(ids) {
+  for (const e of $$('[data-who]')) e.classList.toggle('talk', ids.has(e.dataset.who));
+  for (const b of $$('.voice')) b.classList.toggle('talk', ids.has(myId()));
+}
+setInterval(() => {
+  if (!voice || !view) return;
+  const loud = voice.talking();
+  paintTalk(new Set(view.roster.filter((p) => loud.has(p.id === myId() ? voice.id : p.voice)).map((p) => p.id)));
+}, 120);
 
 /* ---------- the one View handler, host and client alike ---------- */
 
@@ -1028,6 +1132,7 @@ function onView(v) {
   if (v.screen === 'lobby' || v.race?.dive === 1 && v.race.phase === 'countdown') past.clear();
   else if (online() && v.race?.phase === 'over') past.set(v.race.n, v);
   recorder?.sample(v);
+  hearVoices(prev);
   const flag = rosterFlag();
   if (flag !== myFlag && flag !== toldFlag && v.roster.some((p) => p.id === myId())) {
     toldFlag = flag;
@@ -1236,11 +1341,13 @@ function leave(next = 'home') {
   attempt++;
   saveDive();
   session?.close();
+  leaveVoice();
   wake?.release().catch(() => {});
   wake = null;
   document.body.classList.remove('daily', 'haunted');
   session = host = view = daily = pending = null;
   mode = 'menu';
+  paintVoice();
   L = null;
   back = moving = false;
   past.clear();
@@ -1358,7 +1465,7 @@ async function solo() {
 function cleanView(v) {
   if (v?.v !== 1 || !['lobby', 'race', 'podium'].includes(v.screen) || !Object.hasOwn(SIZES, v.size) || !Array.isArray(v.roster) || !v.roster.length) return null;
   const roster = v.roster.slice(0, MAX_PLAYERS).map((p) => ({ id: String(p?.id), name: cleanName(p?.name), flag: validFlag(p?.flag), bot: [0, 1, 2].includes(p?.bot) ? p.bot : null, wins: int(p?.wins, 0, WINS),
-    lock: typeof p?.lock === 'string' && p.lock.length === 22 ? p.lock : undefined,
+    lock: typeof p?.lock === 'string' && p.lock.length === 22 ? p.lock : undefined, voice: isVoice(p?.voice) ? p.voice : undefined,
     away: p?.away === true || undefined, say: Array.isArray(p?.say) ? [int(p.say[0], 0, REACTIONS.length - 1), int(p.say[1], 0, Number.MAX_SAFE_INTEGER)] : null }));
   const r = v.race;
   const race = r && Array.isArray(r.runners) && ['countdown', 'go', 'over'].includes(r.phase) ? {
@@ -1472,6 +1579,11 @@ on('#bPrevMine', () => showMine(mineAt - 1));
 on('#bNextMine', () => showMine(mineAt + 1));
 on('.sound', () => { muted = !muted; save('sweep-muted', muted ? '1' : '0'); applyMute(); });
 on('.howto', showStory);
+on('.voice', (e) => {
+  tapVoice();
+  // after a click or a tap, Space has to open tiles again, not switch my microphone
+  if (e.detail && document.body.dataset.screen === 'race') canvas.focus({ preventScroll: true });
+});
 on('#bHost', hostGame);
 on('#bJoin', () => { $('#codeErr').textContent = ''; show('join'); $('#code').focus(); });
 on('#bSolo', solo);
