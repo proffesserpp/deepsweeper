@@ -88,10 +88,11 @@
   margin-bottom: var(--sp-1);
   border: 0;
   border-radius: var(--r-1);
-  background: linear-gradient(150deg, var(--stroke), var(--raised) 45%, var(--surface));
+  background: var(--stone);
+  background-blend-mode: soft-light;
   color: var(--text);
-  font: inherit;
-  box-shadow: var(--slab);
+  font: var(--type-strong);
+  box-shadow: var(--lit), 0 4px 0 var(--side), 0 10px 18px var(--drop);
   cursor: pointer;
   transition: translate var(--dur-1) var(--ease-spring);
 }
@@ -109,10 +110,10 @@
   display: none;
   opacity: 0;
   transform: translateY(-6%);
-  transition: opacity var(--dur-2) var(--ease-out), transform var(--dur-2) var(--ease-out), display var(--dur-2) allow-discrete;
+  transition: opacity var(--dur-1) var(--ease-sink), transform var(--dur-1) var(--ease-sink), display var(--dur-1) allow-discrete;
 }
 .story-scene.is-active { display: block; opacity: 1; transform: none; transition: none; }
-.story-scene.is-active .story-art { animation: story-enter var(--dur-3) var(--ease-out) backwards; }
+.story-scene.is-active .story-art { animation: story-enter var(--dur-3) var(--ease-out) var(--dur-1) backwards; } /* after the old one has left */
 
 /* Everything inside is sized against this box, so tiles scale with the screen. */
 .story-art {
@@ -138,7 +139,7 @@
   width: var(--t);
   height: var(--t);
   border-radius: calc(var(--t) * 0.14);
-  background: linear-gradient(150deg, var(--abyss), var(--pressed) 45%, var(--deep));
+  background: linear-gradient(150deg, var(--abyss), var(--pressed) 40%, var(--surface));
   box-shadow:
     inset calc(var(--t) * 0.07) calc(var(--t) * 0.09) calc(var(--t) * 0.14) var(--abyss),
     inset calc(var(--t) * -0.02) calc(var(--t) * -0.03) 0 var(--stroke);
@@ -149,9 +150,8 @@
   position: absolute;
   inset: 0 0 calc(var(--t) * 0.1) 0;
   border-radius: calc(var(--t) * 0.14);
-  background:
-    radial-gradient(60% 45% at 30% 24%, color-mix(in srgb, var(--n6) 13%, transparent), transparent),
-    linear-gradient(150deg, color-mix(in srgb, var(--stroke) 60%, var(--stroke-strong)), var(--stroke) 40%, color-mix(in srgb, var(--stroke) 45%, var(--raised)));
+  background: var(--stone);
+  background-blend-mode: soft-light;
   box-shadow:
     inset calc(var(--t) * 0.045) calc(var(--t) * 0.055) 0 color-mix(in srgb, var(--stroke-strong) 85%, transparent),
     inset calc(var(--t) * -0.045) calc(var(--t) * -0.055) 0 var(--raised),
@@ -172,7 +172,7 @@
   display: grid;
   place-items: center;
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 800;
   font-size: calc(var(--t) * 0.54);
   line-height: 1;
   text-shadow: 0 calc(var(--t) * 0.05) 0 var(--abyss);
@@ -249,7 +249,7 @@
   inset: 0;
   border-radius: inherit;
   background: var(--clear);
-  opacity: 0.2;
+  opacity: 0.34;
   animation: story-wave calc(var(--dur-3) * 1.6) var(--ease-out) backwards;
   animation-delay: var(--d);
 }
@@ -274,6 +274,11 @@
 
 /* Scene 2: the flag is planted, then the other closed tile opens. */
 .story-plant { animation: story-plant var(--dur-2) var(--ease-spring) backwards; animation-delay: var(--d); }
+.story-plant .story-cloth {
+  transform-origin: left center;
+  animation: story-unfurl var(--dur-2) var(--ease-spring) backwards;
+  animation-delay: calc(var(--d) + var(--dur-1));
+}
 
 /* Scene 3: the board breaks apart, a new one rises. */
 .story-break {
@@ -287,25 +292,41 @@
 .story-art-hit .story-board { position: absolute; left: 50%; top: 50%; translate: -50% -50%; }
 
 /* Scene 4: labels and the winner. */
-.story-row { display: flex; gap: var(--sp-4); align-items: flex-start; justify-content: center; }
+.story-row { display: flex; gap: 4cqw; align-items: flex-start; justify-content: center; }
 .story-lane { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); }
 .story-slot { display: block; min-height: 1.4em; }
-.story-tag { font-size: var(--fs-label); color: var(--text-2); }
+.story-tag { font: var(--type-label); letter-spacing: var(--track-label); color: var(--text-2); }
 .story-win {
   display: block;
-  font-family: var(--font-display);
-  font-weight: 400;
+  font: var(--type-strong);
   font-size: var(--fs-label);
   color: var(--clear);
   animation: story-pop var(--dur-3) var(--ease-spring) backwards;
   animation-delay: var(--d);
 }
 
+/* The winning board stands a little proud of the others. */
+.story-lane-won .story-board {
+  translate: 0 -8px;
+  animation: story-lift var(--dur-3) var(--ease-spring) backwards;
+  animation-delay: var(--win);
+}
+
+/* A scene's tiles are dealt in a wave from the upper left. The hit scene's boards move as wholes. */
+.story-scene.is-active .story-board:not(.story-hit-old, .story-hit-new) .story-tile {
+  animation: story-deal var(--dur-3) var(--ease-out) backwards;
+  animation-delay: calc(var(--w) * var(--stagger));
+}
+.story-scene.is-active .story-board .story-tile.story-lit {
+  animation: story-deal var(--dur-3) var(--ease-out) backwards, story-lit var(--dur-3) var(--ease-out) backwards;
+  animation-delay: calc(var(--w) * var(--stagger)), var(--d);
+}
+
 /* Scene sizes. --t is one tile, sized so the scene fits a phone in either orientation. */
 .story-art-count .story-board { --t: min(22cqw, 28cqh); }
 .story-art-flag .story-board { --t: min(18cqw, 26cqh); }
 .story-art-hit .story-board { --t: min(14cqw, 17cqh); }
-.story-art-race .story-race { --t: min(6cqw, 12cqh); }
+.story-art-race .story-race { --t: min(6cqw, 14cqh); }
 
 /* Landscape: words on the left, picture on the right, both full height. */
 @media (orientation: landscape) {
@@ -326,16 +347,16 @@
 
 .story-title {
   margin: 0;
-  font-family: var(--font-display);
-  font-weight: 500;
-  font-size: clamp(20px, min(5vh, 6vw), 46px);
-  line-height: 1.12;
+  font: var(--type-headline);
+  letter-spacing: var(--track-headline);
+  font-size: clamp(21px, min(4.4vh, 5.6vw), 44px);
   text-wrap: balance;
 }
 
 .story-line {
   margin: 0;
   color: var(--text-2);
+  font: var(--type-body);
   max-width: 36em;
   font-size: clamp(14px, 2.4vh, 18px);
   text-wrap: pretty;
@@ -359,10 +380,11 @@
   padding: 0 var(--sp-5);
   border: 0;
   border-radius: var(--r-2);
-  background: var(--action);
+  background: var(--stone-pale);
+  background-blend-mode: soft-light;
   color: var(--on-action);
   box-shadow: inset 0 -2px 0 var(--text-2), 0 4px 0 var(--stroke-strong), 0 10px 18px var(--drop);
-  font-family: var(--font-display);
+  font: var(--type-strong);
   font-size: 18px;
   transition: translate var(--dur-1) var(--ease-spring);
   overflow: hidden;
@@ -425,7 +447,7 @@
   35% { opacity: 0.5; }
 }
 /* the small boards need a firmer edge to read once open */
-.story-race .story-tile { box-shadow: inset 1px 2px 3px var(--abyss), inset -1px -1px 0 var(--stroke); }
+.story-race .story-tile { background: linear-gradient(150deg, var(--deep), var(--surface)); box-shadow: inset 1px 2px 3px var(--abyss), inset -1px -1px 0 var(--stroke-strong); }
 
 @keyframes story-break {
   0% { opacity: 1; transform: none; }
@@ -438,6 +460,12 @@
 @keyframes story-rise-board {
   from { opacity: 0; transform: translateY(calc(var(--t) * 1.6)); }
 }
+
+@keyframes story-deal { from { opacity: 0; translate: 0 calc(var(--t) * 0.3); } }
+
+@keyframes story-unfurl { from { transform: scaleX(0.1); } }
+
+@keyframes story-lift { from { translate: 0 0; } }
 
 @keyframes story-sweep {
   0%, 60% { transform: translateX(-120%); }

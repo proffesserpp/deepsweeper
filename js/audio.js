@@ -15,7 +15,7 @@ const SOUNDS = {
   open(T, H, p, t, flow) { // a small bubble; slightly different each time, fuller when many tiles open
     const step = Math.min(9, Math.floor(flow * 10));
     const semis = PENTA[step % 5] + 12 * Math.floor(step / 5);
-    const f = 430 * 2 ** (semis / 12) * (1 + (Math.random() - 0.5) * 0.03);
+    const f = 430 * 2 ** ((semis + 2.5 * p) / 12) * (1 + (Math.random() - 0.5) * 0.03); // p is the size: a wave climbs up to 2.5 semitones
     T('sine', f * 0.7, f * 1.25, t, 0.07, 0.16 + 0.12 * p);
     T('triangle', f * 0.5, f * 0.5, t, 0.06, 0.08 * p);
     T('sine', f * 2, f * 2.5, t, 0.03, 0.02 + 0.05 * p);
@@ -37,6 +37,11 @@ const SOUNDS = {
     T('sine', 78, 34, t, 1.25, 0.75, 0.01);
     H('lowpass', 320, 90, t, 1.2, 0.5, 0.6);
     T('sine', 52, 30, t + 0.25, 1.35, 0.15, 0.2); // a deeper rumble that rolls on to about 1.2 s, well before 'rise'
+    // far-off pops: irregular gaps, each quieter and lower than the one before, so the other mines are heard going
+    [[0.14, 150, 0.2], [0.4, 120, 0.19], [0.58, 98, 0.18], [0.76, 82, 0.16], [0.95, 68, 0.14]].forEach(([d, f, g]) => {
+      T('sine', f, f * 0.6, t + d, 0.3, g, 0.006);
+      H('lowpass', f * 3, f, t + d, 0.09, g * 0.6, 0.7);
+    });
   },
   rise(T, H, p, t) { // soft upward swell
     T('sine', 220, 540, t, 0.8, 0.2, 0.3);
@@ -82,12 +87,17 @@ const SOUNDS = {
   clear(T, H, p, t) { arpeggio(T, t, 0.08, 0.5, 0.22); },
   win(T, H, p, t) {
     arpeggio(T, t, 0.11, 0.9, 0.2);
-    [1046, 1318, 1568].forEach(f => T('triangle', f, f, t + 0.44, 1.0, 0.12));
+    T('triangle', 1046, 1046, t + 0.44, 1.0, 0.12, 0.02); // the chord lasts as long as before, but falls more gently
+    T('sine', 1318, 1318, t + 0.44, 1.0, 0.09, 0.02);
+    T('sine', 1568, 1568, t + 0.46, 0.95, 0.03, 0.03); // the top, quiet
   },
   lose(T, H, p, t) { // gentle and a bit funny: the last note sags like a bubble popping
-    T('sine', 392, 330, t, 0.16, 0.26);
-    T('sine', 330, 262, t + 0.15, 0.16, 0.24);
-    T('sine', 294, 147, t + 0.3, 0.4, 0.22);
+    T('sine', 392, 330, t, 0.16, 0.2, 0.02);
+    T('sine', 330, 262, t + 0.15, 0.16, 0.19, 0.02);
+    T('sine', 294, 147, t + 0.3, 0.42, 0.2, 0.03);
+  },
+  hover(T, H, p, t) { // a faint blip under the pointer: 26 dB under 'click'; play() allows at most 12 a second
+    T('sine', 1100, 1500, t, 0.04, 0.0145, 0.006);
   },
   click(T, H, p, t) {
     H('highpass', 2500, 2500, t, 0.015, 0.2, 1);
@@ -205,7 +215,7 @@ function buildBed(ctx, master, noise) {
 }
 
 export function createAudio() {
-  let ctx = null, master = null, out = null, noise = null, muted = false;
+  let ctx = null, master = null, out = null, noise = null, muted = false, hoverAt = -1;
   const voices = [];
   // The bed's state. scene() only remembers values until unlock(), then applies them.
   let bed = null, depth = 0, heat = 0, paused = false, bubbleTimer = 0;
@@ -304,6 +314,7 @@ export function createAudio() {
       const sighting = name === 'sighting'; // its second argument is the level, not a power
       const p = sighting ? Math.round(clamp(num(power, 1), 1, 5)) : clamp(num(power, 1), 0, 1);
       const fl = clamp(num(flow, 0), 0, 1);
+      if (name === 'hover') { if (ctx.currentTime - hoverAt < 1 / 12) return; hoverAt = ctx.currentTime; } // at most 12 a second
       while (voices.length >= MAX_VOICES) steal(voices[0]);
       const bus = ctx.createGain();
       bus.connect(out);

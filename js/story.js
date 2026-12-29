@@ -115,6 +115,8 @@ function cell(reduce, o = {}) {
 }
 
 function board(cols, cells, cls = '', d = 0) {
+  // --w: the tile's place in the dealing wave
+  cells.forEach((c, i) => c.style.setProperty('--w', String(Math.min(6, (i % cols) + Math.floor(i / cols)))));
   const b = el('div', `story-board ${cls}`, ...cells);
   b.style.setProperty('--cols', String(cols));
   b.style.setProperty('--d', `${d}ms`);
@@ -186,7 +188,9 @@ function art(kind, reduce) {
         win.style.setProperty('--d', `${15 * step + 240}ms`);
         slot.append(win);
       }
-      return el('div', 'story-lane', slot, board(4, cells, 'story-race'), el('span', 'story-tag', name));
+      const lane = el('div', `story-lane${k === 2 ? ' story-lane-won' : ''}`, slot, board(4, cells, 'story-race'), el('span', 'story-tag', name));
+      lane.style.setProperty('--win', `${15 * step + 240}ms`);
+      return lane;
     });
     w.append(el('div', 'story-row', ...lanes));
   }

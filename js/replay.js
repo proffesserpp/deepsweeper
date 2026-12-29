@@ -129,13 +129,15 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
   const g = canvas.getContext('2d');
   g.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);   // drawing in tiles from here on
   g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = `700 0.64px ${font}`;
-  const showNums = cell >= 12, gap = 0.06, side = 1 - 2 * gap;
+  g.font = `800 0.76px ${font}`;
+  // digits only where they reach 13 px; a smaller board says it with the tint alone
+  const showNums = cell >= 17, gap = Math.max(0.05, 0.5 / cell), side = 1 - 2 * gap;
 
   const D = Math.min(seconds * 1000, end);
   const { lit, last } = schedule(tl, D);
   const raise = i => last + FLASH * 0.4 + (i % w + Math.floor(i / w)) * 14;   // the flags, from the upper left
-  const total = last + FLASH + (w + h) * 14;
+  const SWEEP = 600, done = last + FLASH * 0.4 + (w + h) * 14 + 200;   // then one band of light crosses the finished board
+  const total = done + SWEEP;
 
   const fill = (x, y, color, alpha = 1, sw = side, sh = side) => {
     g.globalAlpha = alpha; g.fillStyle = color; g.fillRect(x, y, sw, sh); g.globalAlpha = 1;
@@ -145,14 +147,18 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
     g.fillRect(0, 0, w, h);
     for (let i = 0; i < w * h; i++) {
       const col = i % w, x = col + gap, y = (i - col) / w + gap;
+      const row = (i - col) / w;
+      // the closing band of light, from the upper left
+      const shine = Math.max(0, 1 - Math.abs((now - done) / SWEEP * (w + h + 8) - 4 - col - row) / 4);
       if (lit[i] <= now) {
-        const glow = Math.max(0, 1 - (now - lit[i]) / FLASH);
+        const age = (now - lit[i]) / FLASH, glow = Math.max(0, 1 - age);
+        const sink = 0.18 * Math.max(0, 1 - age * 3);   // the tile gives: it arrives small and settles
         fill(x, y, open);
-        fill(x, y, accent, 0.13 + 0.77 * glow * glow);
+        fill(x + sink, y + sink, accent, Math.min(1, (nums[i] > 0 ? 0.3 : 0.2) + 0.7 * glow * glow + 0.3 * shine), side - 2 * sink, side - 2 * sink);
         if (glow > 0.5) fill(x, y, light, (glow - 0.5) * 0.8);
         if (showNums && nums[i] > 0) {
           g.fillStyle = glow > 0.35 ? dark : digits[nums[i] - 1];
-          g.fillText(String(nums[i]), col + 0.5, (i - col) / w + 0.54);
+          g.fillText(String(nums[i]), col + 0.5, row + 0.54);
         }
         continue;
       }
@@ -160,14 +166,15 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
       fill(x, y, light, 0.2, side, 0.1);
       fill(x, y, light, 0.1, 0.1, side);
       fill(x, y + side - 0.12, dark, 0.45, side, 0.12);
+      if (shine > 0) fill(x, y, light, 0.25 * shine);
       const up = mines[i] ? Math.min(1, Math.max(0, (now - raise(i)) / 200)) : 0;
       if (up > 0) {
-        const cx = col + 0.5, cy = (i - col) / w + 0.5 + (1 - ease(up)) * 0.25;
+        const cx = col + 0.5, cy = row + 0.5 + (1 - ease(up)) * 0.25;
         g.globalAlpha = up;
         g.fillStyle = light;
-        g.fillRect(cx - 0.2, cy - 0.28, 0.09, 0.58);
-        g.fillStyle = accent;
-        g.beginPath(); g.moveTo(cx - 0.11, cy - 0.3); g.lineTo(cx + 0.3, cy - 0.12); g.lineTo(cx - 0.11, cy + 0.07); g.fill();
+        g.fillRect(cx - 0.3, cy - 0.36, 0.13, 0.74);
+        g.fillStyle = accent;                         // big enough to read as a flag on a 6 px tile
+        g.beginPath(); g.moveTo(cx - 0.17, cy - 0.38); g.lineTo(cx + 0.38, cy - 0.13); g.lineTo(cx - 0.17, cy + 0.14); g.fill();
         g.globalAlpha = 1;
       }
     }

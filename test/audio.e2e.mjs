@@ -105,6 +105,44 @@ const data = await page.evaluate(async (names) => {
   };
   out.zcLow = await zcOf(0);
   out.zcHigh = await zcOf(1);
+  // size: a 30-tile wave is a higher pitch than one tile (main.js passes power = tiles / 30)
+  const zcSize = async (power) => {
+    window.__len = 2646; window.__now = 0;
+    const a = window.__createAudio(); a.unlock();
+    a.play('open', power, 0);
+    const d = (await window.__last.startRendering()).getChannelData(0); let n = 0;
+    for (let i = 1; i < 2646; i++) if ((d[i - 1] < 0) !== (d[i] < 0)) n++;
+    return n;
+  };
+  out.zcTile = await zcSize(1 / 30);
+  out.zcWave = await zcSize(1);
+  // hover: 40 ms long, 26 dB under click, and at most 12 a second (30 offered in one second)
+  out.hover = await window.__render(1, a => a.play('hover', 1));
+  out.clicks = [];
+  for (let i = 0; i < 5; i++) out.clicks.push(await window.__render(1, a => a.play('click', 1)));
+  {
+    const BASE2 = Object.getPrototypeOf(OfflineAudioContext.prototype), orig = BASE2.createOscillator;
+    let made = 0;
+    BASE2.createOscillator = function (...args) { made++; return orig.apply(this, args); };
+    await window.__render(1, () => {}); // the bed's own oscillators, counted once
+    const bed = made; made = 0;
+    await window.__render(1, a => { for (let i = 0; i < 30; i++) { window.__now = i / 30; a.play('hover', 1); } });
+    BASE2.createOscillator = orig;
+    out.hoverFlood = made - bed;
+  }
+  // boom: each far pop after 0.4 s makes a bump in the level: 10 ms rms just after it beats the quietest 10 ms in the 80 ms before
+  {
+    window.__len = 88200; window.__now = 0;
+    const a = window.__createAudio(); a.unlock(); a.play('boom', 1);
+    const d = (await window.__last.startRendering()).getChannelData(0);
+    const rms = (t0) => { let q = 0, n = 0; for (let i = Math.round(t0 * 44100); i < Math.round((t0 + 0.01) * 44100); i++) { q += d[i] * d[i]; n++; } return Math.sqrt(q / n); };
+    out.popsUp = [0.4, 0.58, 0.76, 0.95].map(p => {
+      let hi = 0, lo = Infinity;
+      for (let t = p; t < p + 0.06; t += 0.005) hi = Math.max(hi, rms(t));
+      for (let t = p - 0.08; t < p; t += 0.005) lo = Math.min(lo, rms(t));
+      return hi > lo * 1.25;
+    });
+  }
 
   // no sound before unlock: no context is even created
   const m0 = window.__made;
@@ -355,6 +393,14 @@ check(errors.length === 0, `no console or page errors (${errors.length}${errors.
 
 console.log('\n-- flow, scene and bed --');
 check(data.zcHigh > data.zcLow * 1.5, `flow 1 is a higher pitch than flow 0 (zero crossings ${data.zcHigh} vs ${data.zcLow})`);
+check(data.zcWave > data.zcTile, `a 30-tile wave is a higher pitch than one tile (zero crossings ${data.zcWave} vs ${data.zcTile})`);
+check(data.popsUp.every(Boolean), `boom: each pop from 0.4 s on lifts the level above the sound just before it (${data.popsUp})`);
+check(data.hover.made === 1 && data.hover.start + data.hover.len <= 0.04 && data.hover.tail < 0.001, `hover ends within 40 ms (audible ${(data.hover.start + data.hover.len).toFixed(3)} s)`);
+const clickPeak = data.clicks.reduce((x, s) => x + s.peak, 0) / data.clicks.length; // click's peak is noise: average five
+const hoverGap = 20 * Math.log10(data.hover.peak / clickPeak);
+check(hoverGap > -27.5 && hoverGap < -24.5, `hover is about 26 dB under click: ${hoverGap.toFixed(1)} dB`);
+check(data.hoverFlood >= 1 && data.hoverFlood <= 12, `30 hovers offered in one second make ${data.hoverFlood} sounds (at most 12)`);
+check(data.sounds.win.len <= 1.3 && data.sounds.lose.len <= 0.65, `win and lose end inside today's length: ${data.sounds.win.len.toFixed(3)} s, ${data.sounds.lose.len.toFixed(3)} s`);
 check(data.beforeUnlockScene === 0, `scene() before unlock() creates no context (${data.beforeUnlockScene})`);
 check(data.bedRemembered.peak > 0.005, `scene() before unlock() is remembered: bed plays after unlock (peak ${data.bedRemembered.peak.toFixed(4)})`);
 check(data.sceneThrew === null, `scene() with junk input does not throw (${data.sceneThrew})`);

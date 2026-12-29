@@ -24,6 +24,14 @@
   --font-display: 'Unbounded', 'Onest', system-ui, sans-serif;
   --font-body: 'Onest', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --fs-display: clamp(2.25rem, 1.4rem + 4vw, 4.25rem); --fs-title: 1.5rem; --fs-body: 1rem; --fs-label: .875rem;
+  /* type roles: `font: var(--type-x); letter-spacing: var(--track-x);`, then font-size where a screen needs another one.
+     `font` resets the figures, so font-variant-numeric: tabular-nums comes after it. */
+  --type-poster: 900 var(--fs-display)/.92 var(--font-display); --track-poster: -.025em;   /* the title, the countdown, Boom, the winner: once per screen */
+  --type-headline: 650 var(--fs-title)/1.15 var(--font-display); --track-headline: -.012em; /* what this screen or card is */
+  --type-number: 600 1.25rem/1.1 var(--font-display); --track-number: 0em;                 /* every value, tabular. Its unit is a label, .3em or more away */
+  --type-strong: 600 var(--fs-body)/1.25 var(--font-body);                                 /* names, buttons, award titles */
+  --type-body: 420 var(--fs-body)/1.5 var(--font-body);                                    /* sentences, 16 px */
+  --type-label: 500 var(--fs-label)/1.35 var(--font-body); --track-label: .005em;          /* what a value is, quiet by colour (--text-2), never by size: 14 px, 13 at the least */
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 40px;
   --r-1: 8px; --r-2: 11px; --r-3: 20px; --r-pill: 999px;
   /* raised things get a lit edge on the upper left, not just a shadow */

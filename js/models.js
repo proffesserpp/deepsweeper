@@ -91,8 +91,8 @@ export const ledgeGeometry = once(() =>
 
 // Centred on its own origin; horns reach radius 0.38, so lift it about 0.25 above what it sits on.
 export const mineGeometry = once(() => {
-  const CORAL = '#ff6b4a', BODY = '#35464f', STEEL = '#869ca8';
-  const IRON = '#2a373f';
+  const CORAL = '#ff6b4a', BODY = '#3c505b', STEEL = '#93abb8';
+  const IRON = '#26333b';
   // twenty-sided times four: flat plates that each catch the light, every third one a shade darker
   const hull = new THREE.IcosahedronGeometry(.265, 1), parts = [];
   const plates = hull.attributes.position.array;
@@ -113,20 +113,90 @@ export const mineGeometry = once(() => {
   for (let i = 0; i < 8; i++) {
     const a = i * Math.PI / 4, c = Math.cos(a), s = Math.sin(a);
     const at = (r, y = 0) => [c * r, y, s * r];
-    // the four straight horns are longer than the diagonals, like the classic icon
-    const tip = i % 2 ? .35 : .385;
-    parts.push(rod(at(.23), at(.285), .082, .074, 6, STEEL));
-    parts.push(rod(at(.28), at(tip), .07, .046, 6, CORAL));
+    // the four straight horns are longer than the diagonals, like the classic icon; few and fat, so they hold at 20 px
+    const tip = i % 2 ? .35 : .39;
+    parts.push(rod(at(.23), at(.28), .08, .074, 6, STEEL));
+    parts.push(rod(at(.272), at(tip), .084, i % 2 ? .046 : .05, 6, CORAL));
   }
   parts.push(rod([0, .22, 0], [0, .29, 0], .125, .1, 8, STEEL));
-  parts.push(rod([0, .28, 0], [0, .325, 0], .07, .048, 8, CORAL));
-  // the mooring chain, torn off and trailing from under the lower side
-  [[.075, -.17, .235], [.11, -.19, .285], [.16, -.2, .315]].forEach((p, i) =>
-    parts.push([new THREE.TorusGeometry(.038, .013, 3, 6), STEEL, p, [i % 2 ? .25 : Math.PI / 2, 0, -.7]]));
+  parts.push(rod([0, .28, 0], [0, .33, 0], .082, .06, 8, CORAL));
   // painted glint, upper left as seen from above
-  parts.push([new THREE.OctahedronGeometry(.048, 0), '#eaf3f4', [-.13, .232, -.12], [0, 0, 0], [1, .45, 1]]);
+  parts.push([new THREE.OctahedronGeometry(.062, 0), '#f4fbfc', [-.135, .232, -.125], [0, 0, 0], [1, .45, 1]]);
   return bake(parts);
 });
+
+// flat triangles [a, b, c, colour], each with its own true normal; colour is a hex, or one hex per corner
+function facets(list) {
+  const pos = [], nor = [], col = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (const [p, q, r, hex] of list) {
+    a.set(...p); b.set(...q).sub(a); c.set(...r).sub(a);
+    const n = b.cross(c).normalize().toArray();
+    [p, q, r].forEach((v, i) => {
+      color.set(Array.isArray(hex) ? hex[i] : hex);
+      pos.push(...v); nor.push(...n); col.push(color.r, color.g, color.b);
+    });
+  }
+  return toGeometry(pos, nor, col);
+}
+// a fin has no thickness, so it is wound both ways
+const both = (a, b, c, hex) => [[a, b, c, hex], [a, c, b, Array.isArray(hex) ? [hex[0], hex[2], hex[1]] : hex]];
+
+// One small fish, 1 long, nose towards +x, belly down, centred on its origin. Pale greys only: the renderer tints and bends it.
+// 40 triangles: a diamond-section body with its shoulder far forward, then fins that show from above and from the side.
+export const fishGeometry = once(() => {
+  const BACK = '#8fa4ad', FLANK = '#c9d8dd', BELLY = '#eef6f7', FIN = '#a9bdc4';
+  // k: 0 right flank, 1 back, 2 left flank, 3 belly
+  const ring = (x, w, h) => [[x, 0, w], [x, h, 0], [x, 0, -w], [x, -h * .8, 0]];
+  const hues = [FLANK, BACK, FLANK, BELLY];
+  const rings = [ring(.34, .075, .085), ring(.08, .108, .125), ring(-.2, .052, .066)];
+  const nose = [.5, -.005, 0], stock = [-.33, 0, 0], list = [];
+  for (let k = 0; k < 4; k++) {
+    const j = (k + 1) % 4, H = hues[k], J = hues[j];
+    list.push([nose, rings[0][k], rings[0][j], [FLANK, H, J]]);
+    for (let i = 0; i < 2; i++) {
+      const A = rings[i], B = rings[i + 1];
+      list.push([A[k], B[k], B[j], [H, H, J]], [A[k], B[j], A[j], [H, J, J]]);
+    }
+    list.push([stock, rings[2][j], rings[2][k], [FIN, J, H]]);
+  }
+  for (const s of [1, -1]) {
+    // forked tail: the lobes lean out to the sides, so the fork is there from above too
+    const tip = [-.5, s * .15, s * .1], notch = [-.405, 0, 0], root = [-.29, s * .018, 0];
+    list.push(...both(root, tip, notch, [FLANK, BACK, FIN]), ...both(stock, notch, [-.37, -s * .02, 0], FIN));
+    // swept pectoral fin
+    list.push(...both([.23, -.03, s * .08], [-.01, -.075, s * .23], [.08, -.03, s * .09], [FLANK, FIN, FLANK]));
+    // eye
+    list.push([[.405, .028, s * .044], [.35, .052, s * .062], [.352, .012, s * .075], '#31434c']);
+    if (s < 0) { const t = list.at(-1); [t[1], t[2]] = [t[2], t[1]]; }
+  }
+  list.push(...both([.17, .1, 0], [-.09, .215, 0], [-.1, .09, 0], [BACK, FIN, BACK]));
+  return facets(list);
+});
+
+// A tile broken by its mine: three chunks, each centred on its own origin, about .3 across. The flat slate top of
+// the tile stays on each; what broke is dark, leans in and ends ragged below.
+// outline: corners [x, z, thickness, pull] by rising angle; edge: how many of the first sides were the tile's own rim
+const CHUNKS = [
+  { edge: 2, outline: [[.15, -.09, .17, .1], [.14, .08, .15, .06], [.06, .15, .19, .12], [-.16, .03, .11, .38], [-.05, -.14, .13, .3]] },
+  { edge: 1, outline: [[.19, -.02, .14, .1], [.03, .11, .17, .32], [-.13, .1, .12, .12], [-.15, -.05, .16, .08], [.02, -.11, .1, .4]] },
+  { edge: 0, outline: [[.13, .02, .15, .28], [-.01, .14, .11, .42], [-.14, .02, .18, .2], [-.04, -.12, .13, .35], [.09, -.1, .09, .15]] },
+];
+const shardCache = [];
+export const shardGeometry = k => shardCache[k] ??= (() => {
+  const { outline, edge } = CHUNKS[k], n = outline.length, list = [];
+  const top = outline.map(([x, z]) => [x, .07, z]);
+  const low = outline.map(([x, z, deep, pull]) => [x * (1 - pull), .07 - deep, z * (1 - pull)]);
+  for (let i = 1; i < n - 1; i++) {
+    list.push([top[0], top[i + 1], top[i], '#2d4654'], [low[0], low[i], low[i + 1], '#0d171e']);
+  }
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const [hi, lo] = i < edge ? ['#537888', '#3d5c6c'] : ['#1d323d', '#0d171e'];
+    list.push([top[i], top[j], low[j], [hi, hi, lo]], [top[i], low[j], low[i], [hi, lo, lo]]);
+  }
+  return facets(list);
+})();
 
 // Flag: the foot is at the origin, the pole leans towards -z (screen up) and the cloth flies to +x,
 // tipped so it faces mostly up. Cloth width : height = 1.3 (draw the texture at that ratio).
@@ -135,9 +205,11 @@ const LEAN = [0, .6, -.8];
 const along = (t, x = 0) => [FOOT[0] + x, FOOT[1] + LEAN[1] * t, FOOT[2] + LEAN[2] * t];
 
 export const poleGeometry = once(() => bake([
-  rod([FOOT[0], 0, FOOT[2]], [FOOT[0], .055, FOOT[2]], .13, .105, 10, '#5f7f8f'),
-  rod(along(0), along(.92), .034, .03, 6, '#dce9ec', true),
-  [new THREE.OctahedronGeometry(.055, 1), '#eaf3f4', along(.94)],
+  // a dark foot with a bright collar, so the pole stands on the tile instead of lying on it
+  rod([FOOT[0], 0, FOOT[2]], [FOOT[0], .05, FOOT[2]], .14, .12, 8, '#13232c'),
+  rod([FOOT[0], .05, FOOT[2]], [FOOT[0], .09, FOOT[2]], .092, .065, 8, '#8fb0bf'),
+  rod(along(0), along(.92), .044, .038, 6, '#eef7f8', true),
+  [new THREE.OctahedronGeometry(.068, 1), '#f4fbfc', along(.95)],
 ]));
 
 export const clothGeometry = once(() => {
@@ -276,11 +348,19 @@ function loft(rings, nose, N = 10) {
 }
 
 function whale() {
-  // from nose to tail stock
-  const body = loft([[6, .5, .35], [5, 1.35, .9], [3, 1.9, 1.35], [.5, 1.75, 1.25], [-2.2, 1.05, .8, .1], [-4.4, .45, .42, .35], [-5.6, .26, .25, .55]], 6.5);
+  // a humpback: a broad knobbed head, very long pale-edged flippers and flukes with a ragged, notched edge
+  const body = loft([[6, .75, .3], [5, 1.4, .75], [3, 1.85, 1.3], [.5, 1.7, 1.25], [-2.2, 1, .8, .1], [-4.4, .42, .42, .35], [-5.6, .24, .25, .55]], 6.6);
   const parts = [[body, '#000000'],
-    plate([[-5.2, 0], [-6.4, 1], [-7.4, 2.7], [-6.9, .7], [-6.6, 0], [-6.9, -.7], [-7.4, -2.7], [-6.4, -1]], .7, .2)];
-  for (const s of [1, -1]) parts.push(plate([[3.2, s * 1.5], [1.6, s * 3.2], [-.6, s * 4.3], [1.2, s * 1.6]], -.45, .22));
+    plate([[-5.3, .15], [-6.1, 1.1], [-6.9, 2.4], [-7.8, 3.3], [-7.3, 2.3], [-7.4, 1.6], [-7, 1.1], [-7.05, .5], [-6.55, 0],
+      [-7.05, -.5], [-7, -1.1], [-7.4, -1.6], [-7.3, -2.3], [-7.8, -3.3], [-6.9, -2.4], [-6.1, -1.1], [-5.3, -.15]], .7, .2),
+    plate([[-2.6, 0], [-3.7, .2], [-3.4, -.05]], 1.35, .15)];
+  for (const s of [1, -1]) {
+    const flipper = [[3.4, s * 1.5], [2.9, s * 2.5], [2.3, s * 2.9], [1.9, s * 3.7], [1.1, s * 4], [.4, s * 4.8], [-1.5, s * 5.6],
+      [-1, s * 4.6], [.1, s * 3.4], [1, s * 2.4], [1.3, s * 1.5]];
+    parts.push(plate(flipper, -.45, .22));
+    parts.push(patch([[1.9, s * 3.55], [1.1, s * 3.85], [.4, s * 4.6], [-1.2, s * 5.35], [0, s * 4.1], [1, s * 3.2]], -.4, .05, '#42636e', .06));
+    for (const [x, z, y] of [[5.9, .3, .32], [5.3, .75, .68], [4.6, 1.15, .86]]) parts.push([new THREE.OctahedronGeometry(.17), '#000000', [x, y, s * z]]);
+  }
   return shade(bake(parts));
 }
 
@@ -444,23 +524,33 @@ function angler() {
 }
 
 function vents() {
-  // chimneys on a mound, hot mouths and cracks running out between them
+  // crooked black chimneys on a field of broken rock, hot mouths and cracks running out between them
   const parts = [];
   const hot = '#ff9a5c';
-  for (const [x, z, r, h] of [[0, 0, 2.1, 3.6], [-4, 2.2, 1.4, 2.6], [3.8, 2.6, 1.1, 2], [3.6, -2.6, 1.5, 3], [-3, -3, .9, 1.6]]) {
-    parts.push(rod([x, -1, z], [x + .2, h * .5, z], r * 1.25, r * .75, 8, '#000000', true),
-      rod([x + .2, h * .5, z], [x, h, z + .15], r * .75, r * .5, 8, '#000000', true));
-    parts.push([new THREE.TorusGeometry(r * .5, r * .16, 4, 10), hot, [x, h, z + .15], [Math.PI / 2, 0, 0], undefined, .75]);
-    parts.push([new THREE.CircleGeometry(r * .36, 8), '#ffd29a', [x, h - .05, z + .15], [-Math.PI / 2, 0, 0], undefined, 1]);
+  const rock = (x, z, r, i) => [new THREE.IcosahedronGeometry(r, 0), '#000000', [x, -1.15, z], [i * .7, i * 2.3, i], [1.3, .45, 1]];
+  [[-1.8, -.9, 1.7], [1.7, 1, 1.9], [-5.3, 1.2, 1.3], [-4.4, 3.6, .9], [5.2, 1.5, 1.2], [2.4, -3.7, 1.3], [5.2, -3.4, .8], [-4.2, -2.2, 1.1],
+    [-1.4, 3.2, .8], [6.8, 3.4, .7], [-6.8, -.8, .8], [.6, -2.4, .7], [-7.4, 2.8, .5], [7.6, -.6, .55]]
+    .forEach(([x, z, r], i) => parts.push(rock(x, z, r, i)));
+  [[0, 0, 1.7, 3.6], [-3.6, 2, 1.15, 2.6], [3.6, 2.6, .9, 2], [3.4, -2, 1.25, 3], [-3, -3.3, .7, 1.6]].forEach(([x, z, r, h], n) => {
+    const top = [x + .2, h, z + .15], mid = [x - .15 + (n % 2) * .5, h * .45, z - .1];
+    parts.push(rod([x, -1.2, z], mid, r * 1.3, r * .7, 7, '#000000', true), rod(mid, top, r * .72, r * .46, 7, '#000000', true));
+    // side spouts make the stump a chimney, not a cone
+    parts.push(rod(mid, [x + r * 1.15 * (n % 2 ? 1 : -1), h * .72, z + r * .5], r * .34, r * .16, 5, '#000000', true));
+    for (let k = 0; k < 4; k++) parts.push(rock(x + Math.cos(k * 1.9 + n) * r * 1.3, z + Math.sin(k * 1.9 + n) * r * 1.3, r * .4, k + n));
+    parts.push([new THREE.TorusGeometry(r * .48, r * .15, 3, 9), hot, top, [Math.PI / 2, 0, 0], undefined, .75]);
+    parts.push([new THREE.CircleGeometry(r * .34, 8), '#ffd29a', [top[0], h - .05, top[2]], [-Math.PI / 2, 0, 0], undefined, 1]);
+  });
+  for (const line of [[[.4, .6], [-1, 1], [-1.9, 2.2], [-3, 2], [-4.6, 2.5], [-6.2, 1.7]], [[.8, -.4], [1.6, -1.3], [3, -1.9], [3.9, -1.5], [5.4, -2.4], [7, -2]],
+    [[.5, .8], [1.6, 2.4], [3, 2.3], [4, 3.6], [5.4, 4.3]], [[-.7, -.8], [-1, -2.3], [-2.6, -3], [-3.6, -2.8], [-5.6, -3.4]], [[-1.9, 2.2], [-1.6, 3.6], [-2.6, 4.6]]]) {
+    parts.push(...limb(line.map(([x, z]) => [x, -.6, z]), .17, .04, 3).map(p => [p[0], hot, p[2], p[3], undefined, .55]));
   }
-  for (const line of [[[0, 0], [-1.8, 1.6], [-4, 2.2], [-6.4, 1.4]], [[0, 0], [2, -.8], [3.6, -2.6], [6.6, -2.2]], [[0, 0], [1.2, 2.4], [3.8, 2.6], [5, 4.6]], [[0, 0], [-1.2, -2], [-3, -3], [-5.6, -2.6]]]) {
-    parts.push(...limb(line.map(([x, z]) => [x, -.8, z]), .17, .05, 3).map(p => [p[0], hot, p[2], p[3], undefined, .55]));
-  }
-  // tube worms
-  for (let i = 0; i < 26; i++) {
-    const a = i * 2.4, d = 4.6 + (i % 5) * .5, x = Math.cos(a) * d * 1.2, z = Math.sin(a) * d * .85;
-    parts.push(rod([x, -1, z], [x + .2, .1, z + .1], .12, .12, 4, '#000000', true), orb(.2, [x + .2, .2, z + .1], '#d8705e', .3));
-  }
+  // tube worms, in clumps
+  [[-5.6, -1.6], [-2, 4.4], [6, .2], [1.2, -4.6], [6.4, -2.2], [-6, 3.2]].forEach(([x, z], n) => {
+    for (let i = 0; i < 3; i++) {
+      const a = i * 2.4 + n, tip = [x + Math.cos(a) * .55, .1 - (i % 2) * .25, z + Math.sin(a) * .55];
+      parts.push(rod([x, -1, z], tip, .14, .1, 3, '#000000', true), orb(.17, tip, '#d8705e', .32));
+    }
+  });
   return centred(parts);
 }
 
@@ -555,19 +645,26 @@ function orca() {
 }
 
 function octopus() {
-  const parts = [orb(2.8, [2.6, 0, 0], '#000000', 0, [1.2, .95, 1]),
-    orb(.34, [5.2, .6, 1.4], '#e4f7c9', .9), orb(.34, [5.2, .6, -1.4], '#e4f7c9', .9)];
-  for (let i = 0; i < 8; i++) {
-    const s = (i - 3.5) / 3.5;
-    // out from under the mantle and spread wide, then a loose curl at the tip
-    const arm = wave(24, t => {
-      if (t < .45) return [2.5 - t * 12, -.4 - t * .3, s * (1.8 + 5 * t)];
-      const u = (t - .45) / .55, R = 1.5 * (1 - .4 * u), th = u * Math.PI * 1.8;
-      return [-2.9 - R * Math.sin(th), -.6, s * (4.05 + R * (1 - Math.cos(th)))];
+  // a bulb of a mantle, and eight arms fanned wide behind it, each curling in at the tip
+  const parts = [orb(2.2, [3.6, .2, 0], '#000000', 0, [1.35, .9, 1]), orb(1.5, [1.4, 0, 0], '#000000', 0, [1, .7, 1.1]),
+    orb(.34, [2.3, 1, 1.25], '#e4f7c9', .9), orb(.34, [2.3, 1, -1.25], '#e4f7c9', .9)];
+  const arms = [-3.5, -2.5, -1.5, -.5, .5, 1.5, 2.5, 3.5].map(n => {
+    const s = Math.sign(n), open = n * .5; // radians off the line straight back
+    let x = .9, z = n * .36;
+    return wave(20, t => {
+      const to = Math.PI - open + s * (4.6 * t ** 3 - .45 * Math.sin(t * Math.PI)), step = (Math.abs(n) < 2 ? .52 : .42) * (1 - .35 * t);
+      const at = [x, -.3 - .5 * Math.sin(t * Math.PI), z];
+      x += Math.cos(to) * step; z += Math.sin(to) * step;
+      return at;
     });
-    parts.push(...limb(arm, .5, .12, 5));
-    for (let k = 3; k < arm.length; k += 4) parts.push(orb(.13, [arm[k][0], arm[k][1] - .3, arm[k][2]], '#9fe6d6', .6));
+  });
+  for (const arm of arms) {
+    parts.push(...limb(arm, .55, .1, 5));
+    for (let k = 3; k < 16; k += 3) parts.push(orb(.12, [arm[k][0], arm[k][1] + .5 - k * .02, arm[k][2]], '#9fe6d6', .6));
   }
+  // the web between the roots of the arms
+  const web = arms.map(a => [a[5][0], a[5][2]]);
+  parts.push(plate([[1.4, 1.5], ...web.slice().reverse().flatMap((p, i) => (i < 7 ? [p, [p[0] * .5 + web[6 - i][0] * .5 + .8, (p[1] + web[6 - i][1]) * .45]] : [p])), [1.4, -1.5]], -.7, .2));
   return centred(parts);
 }
 
@@ -606,13 +703,29 @@ function diver() {
 }
 
 function leviathan() {
-  // a very long eel: the body snakes from side to side, with a row of lights along the spine
+  // a very long serpent: the body snakes from side to side, finned and crested, with a row of lights along the spine
   const at = t => [19 - t * 38, .4 * Math.sin(t * Math.PI * 4), Math.sin(t * Math.PI * 2.6) * 3.4 * (1 - .4 * t)];
   const pts = wave(60, at);
   const parts = limb(pts, 1.3, .1, 6);
-  parts.push(orb(1.55, [19.5, 0, 0], '#000000', 0, [1.3, .95, 1.1]));
-  for (const s of [-1, 1]) parts.push(orb(.28, [20.6, .5, s * .8], '#d8fff8', 1));
-  for (let i = 2; i < pts.length - 2; i += 2) parts.push(orb(.2, [pts[i][0], pts[i][1] + .5, pts[i][2]], '#a8fff0', 1));
+  // wedge head with the jaws a little open
+  parts.push([loft([[21.6, .75, .45], [19.8, 1.6, .9], [18.4, 1.45, 1]], 23.4, 8), '#000000']);
+  for (const s of [-1, 1]) {
+    parts.push(orb(.3, [20.9, .75, s * .85], '#d8fff8', 1));
+    parts.push(...limb([[19.4, .2, s * 1.2], [17.6, .2, s * 2.9], [15.4, 0, s * 3.4], [13.4, 0, s * 3.1]], .28, .05, 3));
+    parts.push(...limb([[22.6, 0, s * .4], [23.9, -.2, s * 1.5], [23.4, -.3, s * 2.7]], .13, .04, 3));
+  }
+  // fins in pairs, swept back, smaller towards the tail
+  for (let i = 6; i < 52; i += 5) {
+    const [x, y, z] = pts[i], [bx, , bz] = pts[i + 3], size = 1 - i / 70;
+    const dx = bx - x, dz = bz - z, l = Math.hypot(dx, dz), tx = dx / l, tz = dz / l;
+    for (const s of [-1, 1]) {
+      const out = (back, side) => [x + tx * back * size - tz * s * side * size, z + tz * back * size + tx * s * side * size];
+      parts.push(plate([out(-.6, .7), out(2.9, 3.2), out(1.5, 1.3), out(1.9, .5)], y - .2, .15));
+    }
+  }
+  const [ex, ey, ez] = pts[60]; // the tail fin sits where the body ends
+  parts.push(plate([[ex + 1, ez], [ex - 2.6, ez + 2.4], [ex - 1.4, ez], [ex - 2.6, ez - 2.4]], ey, .15));
+  for (let i = 2; i < pts.length - 2; i += 2) parts.push(orb(.2, [pts[i][0], pts[i][1] + 1.35 - i * .019, pts[i][2]], '#a8fff0', 1));
   return centred(parts);
 }
 

@@ -35,27 +35,62 @@ const text = (sel, value) => { const e = $(sel); if (e.textContent !== String(va
 // restart a CSS animation
 const replay = (e, cls) => { e.classList.remove(cls); void e.offsetWidth; e.classList.add(cls); };
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const EASE_OUT = 'cubic-bezier(.16, 1, .3, 1)';
 
-// Numbers run to their new value; frame() moves them on. words(n) is what stands there.
-const rolls = new Map(), shownIn = new WeakMap();
-function roll(e, to, words, ms = 360, from = shownIn.get(e) ?? to) {
-  if (rolls.get(e)?.to === to) return;
-  if (from === to || calm.matches || document.hidden) {
-    rolls.delete(e);
-    shownIn.set(e, to);
-    if (e.textContent !== words(to)) e.textContent = words(to);
-  } else {
-    e.textContent = words(from);
-    rolls.set(e, { from, to, words, ms, at: performance.now() });
-  }
+// A result counts up from 0 once; frame() moves it on. words(n) is what stands there.
+const rolls = new Map();
+function roll(e, to, words, ms) {
+  rolls.delete(e);
+  if (to && !calm.matches && !document.hidden) rolls.set(e, { to, words, ms, at: performance.now() });
+  e.textContent = words(rolls.has(e) ? 0 : to);
 }
 function runRolls() {
   for (const [e, r] of rolls) {
-    const k = Math.min(1, (performance.now() - r.at) / r.ms), n = Math.round(r.from + (r.to - r.from) * (1 - (1 - k) ** 3)), line = r.words(n);
-    shownIn.set(e, n);
+    const k = Math.min(1, (performance.now() - r.at) / r.ms), line = r.words(Math.round(r.to * (1 - (1 - k) ** 3)));
     if (e.textContent !== line) e.textContent = line;
     if (k === 1 || !e.isConnected) rolls.delete(e);
   }
+}
+
+// A counter rolls to its new value, digit by digit from the right; textContent is the value from the first moment. The look: .roll in style.css.
+function digits(e, value) {
+  const s = String(value), was = e.textContent;
+  if (s === was) return;
+  const parts = s.match(/[\d:]|[^\d:]+/g) ?? [], old = [...e.children].reverse(), still = calm.matches || !was, unit = /\d/.test(s) ? 'd u' : 'd';
+  const spans = parts.map((part, n) => {
+    const d = old[parts.length - 1 - n] ?? el('span');
+    if (d.textContent === part) return d;
+    d.dataset.was = still ? '' : d.textContent;
+    d.textContent = part;
+    d.className = /[\d:]/.test(part) ? 'd' : unit;
+    if (!still) d.animate({ transform: ['translateY(calc(var(--way) * 100%))', 'none'] }, { duration: 320, easing: EASE_OUT }).onfinish = () => { d.dataset.was = ''; };
+    return d;
+  });
+  e.classList.add('roll');
+  e.style.setProperty('--way', parseInt(s) < parseInt(was) ? -1 : 1);
+  if (spans.length !== e.children.length) e.replaceChildren(...spans);
+}
+
+// Whatever change() moves swims from where it was to its new place. Rows are known by who they show, so a rebuilt row is still the same one.
+function flip(list, change, race = false) {
+  const key = (e) => e.dataset.who ?? e, from = new Map(calm.matches || document.hidden ? [] : list().map((e) => [key(e), e.getBoundingClientRect()]));
+  change();
+  for (const e of list()) {
+    const was = from.get(key(e));
+    if (!was) continue;
+    for (const a of e.getAnimations()) if (a.id === 'flip') a.cancel();
+    const to = e.getBoundingClientRect(), x = was.left - to.left, y = was.top - to.top, up = race && (y > 1 || x > 1);
+    if (Math.abs(x) + Math.abs(y) < 1) continue;
+    e.animate({ transform: [`translate(${x}px, ${y}px)`, 'none'], zIndex: [+up, +up] }, { id: 'flip', duration: 480, easing: EASE_OUT });
+    if (up) e.animate({ scale: [1, 1.06, 1] }, { duration: 480, easing: 'ease-out' }); // who overtakes comes up over the others
+  }
+}
+
+// What is taken out of a list drifts off first, faster than it came. What only hides does the same in style.css.
+function part(e) {
+  e.inert = true;
+  if (calm.matches || document.hidden) return e.remove();
+  e.animate({ opacity: 0, translate: '-20px 0' }, 160).onfinish = () => e.remove();
 }
 
 const audio = createAudio();
@@ -139,6 +174,7 @@ function setScreen(name) {
   if (from === name) return;
   document.body.dataset.screen = name;
   document.body.style.setProperty('--dir', LEVEL[name] < LEVEL[from] ? -1 : 1);
+  if (name !== 'menu') $('.mast h1').classList.remove('first');
   if (name !== 'race') { scene(name); audio.play('glide'); } // a race has its own camera (newRace) and its own dive
   $('#qrDialog').close();
   stopReplays();
@@ -163,7 +199,13 @@ function show(v) {
   const back = v === 'home' && prev && (changed || document.body.dataset.screen !== 'menu');
   menuView = v;
   if (v === 'home') paintDaily();
-  for (const e of $$('[data-v]')) e.hidden = !e.dataset.v.split(' ').includes(v);
+  const away = [...$$('[data-v]')].filter((e) => !e.dataset.v.split(' ').includes(v));
+  // what leaves does so from where it stands, out of the way of what comes
+  for (const [e, top, left, width] of away.filter((e) => !e.hidden).map((e) => [e, e.offsetTop, e.offsetLeft, e.offsetWidth])) Object.assign(e.style, { top: `${top}px`, left: `${left}px`, width: `${width}px` });
+  for (const e of $$('[data-v]')) {
+    e.hidden = away.includes(e);
+    if (!e.hidden) Object.assign(e.style, { top: '', left: '', width: '' });
+  }
   setScreen('menu');
   // going home hides whatever was focused: land on the button that led away
   if (back) return $({ log: '#bLog', daily: '#bDaily', join: '#bJoin' }[prev] ?? '#bHost').focus({ preventScroll: true });
@@ -181,9 +223,12 @@ function fail(title, message, again) {
 }
 
 function toast(message) {
-  $('#toast').textContent = message;
+  const t = $('#toast');
+  t.textContent = message;
+  t.hidden = false;
+  replay(t, 'in');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => { $('#toast').textContent = ''; }, 2600);
+  toast.t = setTimeout(() => { t.hidden = true; }, 2600);
 }
 
 /* ---------- identity ---------- */
@@ -334,7 +379,7 @@ function newRace(v) {
   if (!mine && $('#mode').contains(document.activeElement)) canvas.focus({ preventScroll: true });
   $('#result').hidden = true;
   scene('race');
-  $('#callout').textContent = '';
+  $('#callout').hidden = true;
   const me = r.runners.find((x) => x.id === myId());
   if (!me) text('#mines', SIZES[v.size].mines);
   else if (mode !== 'daily' && mode !== 'solo' && (back || r.phase !== 'countdown')) resume(v, me);
@@ -433,10 +478,13 @@ function play(type, i) {
 
 function updateMine() {
   if (!L?.field) return;
-  const left = String(SIZES[view.size].mines - L.field.flags.reduce((a, b) => a + b, 0));
-  if ($('#mines').textContent !== left) { $('#mines').textContent = left; replay($('#mines'), 'bump'); }
-  if (Number($('#tries').textContent) !== L.k) { $('#tries').textContent = L.k; if (L.k > 1) replay($('#tries'), 'bump'); else $('#tries').classList.remove('bump'); }
-  $('#mine-progress i').style.transform = `scaleX(${L.ms ? 1 : progress(L.board, L.field.open)})`;
+  const left = SIZES[view.size].mines - L.field.flags.reduce((a, b) => a + b, 0);
+  digits($('#mines'), left);
+  if (Number($('#tries').textContent) !== L.k) { digits($('#tries'), L.k); if (L.k > 1) replay($('#tries'), 'bump'); else $('#tries').classList.remove('bump'); }
+  const bar = $('#mine-progress i'), done = L.ms ? 1 : progress(L.board, L.field.open);
+  bar.style.transform = `translateX(${(done - 1) * 100}%)`;
+  if (done > L.done) replay(bar, 'push');
+  L.done = done;
   if (online() && !L.boomAt) {
     Object.assign(keep, { seed: L.seed, k: L.k, flags: [...L.field.flags.keys()].filter((i) => L.field.flags[i]) });
     saveSeat();
@@ -450,19 +498,22 @@ const report = () => ({
 
 function big(message, cls = '', ms = 0, sub = '') {
   const b = $('#big');
-  b.replaceChildren(...(message ? [el('span', '', message)] : []), ...(sub ? [el('small', '', sub)] : []));
-  b.className = cls;
-  if (message) replay(b, 'in');
   clearTimeout(big.t);
-  if (ms) big.t = setTimeout(() => { b.replaceChildren(); }, ms);
+  b.hidden = !message;
+  if (!message) return; // the old word stands there while it fades
+  b.replaceChildren(el('span', '', message), ...(sub ? [el('small', '', sub)] : []));
+  b.className = cls;
+  replay(b, 'in');
+  if (ms) big.t = setTimeout(() => { b.hidden = true; }, ms);
 }
 
 function say(line) {
   const c = $('#callout');
   c.textContent = line;
+  c.hidden = false;
   replay(c, 'in');
   clearTimeout(say.t);
-  say.t = setTimeout(() => { c.textContent = ''; }, 2600);
+  say.t = setTimeout(() => { c.hidden = true; }, 2600);
 }
 
 function showKeys() {
@@ -505,15 +556,17 @@ const css = getComputedStyle(document.documentElement);
 const CELL_OPEN = css.getPropertyValue('--clear').trim(), CELL_SHUT = css.getPropertyValue('--stroke').trim();
 
 function buildRivals(v) {
-  L.cards = new Map(v.race.runners.filter((r) => r.id !== myId()).map((r) => {
+  L.cards = new Map(v.race.runners.filter((r) => r.id !== myId()).map((r, i) => {
     const p = v.roster.find((x) => x.id === r.id) ?? { name: 'Player', flag: FLAGS[0].id, wins: 0 };
-    const li = el('li'), map = el('canvas'), who = el('span', 'nm'), pct = el('span', 'pct'), pips = el('span', 'pips');
+    const li = el('li', 'new'), map = el('canvas'), who = el('span', 'nm'), pct = el('span', 'pct'), pips = el('span', 'pips');
     who.append(badge(p.flag), el('b', '', p.name));
     for (let i = 0; i < WINS; i++) pips.append(el('i'));
     pips.setAttribute('aria-hidden', 'true');
     map.setAttribute('aria-hidden', 'true');
     li.append(map, who, pct, pips);
     li.dataset.who = r.id;
+    li.style.setProperty('--i', i);
+    li.addEventListener('animationend', (e) => { if (e.target === li) li.classList.remove('new'); }); // or it would surface again after a boom
     if (document.body.classList.contains('watching')) {
       li.tabIndex = 0;
       li.setAttribute('role', 'button');
@@ -557,19 +610,19 @@ function updateRivals(v) {
     // my own numbers are fresher than the referee's
     const mine = L.ms ? 1e9 - L.ms : Math.floor(progress(L.board, L.field.open) * 100);
     const at = 1 + order.filter((r) => r.id !== me.id && score(r) > mine).length, was = L.place;
-    text('#place', ordinal(at));
+    digits($('#place'), ordinal(at));
     if (was && was !== at) { $('#place').classList.remove('gain', 'loss'); replay($('#place'), at < was ? 'gain' : 'loss'); }
     L.place = at;
   } else { text('#place', '-'); watch(v); }
-  const slide = reorder(runners, order), front = order.find((r) => r.id !== myId()); // the one to beat
+  reorder(runners, order);
+  const front = order.find((r) => r.id !== myId()); // the one to beat
   for (const r of runners) {
     const c = L.cards.get(r.id);
     if (!c) continue;
     paint(c, r.open);
     const who = v.roster.find((x) => x.id === r.id);
     const label = who?.away ? 'Away' : r.gone ? 'Left' : r.ms ? 'Done' : `${r.pct}%`;
-    if (label.endsWith('%')) roll(c.pct, r.pct, percent);
-    else { rolls.delete(c.pct); if (c.pct.textContent !== label) c.pct.textContent = label; }
+    digits(c.pct, label);
     if (c.p !== r.pct) c.li.style.setProperty('--p', (c.p = r.pct) / 100);
     c.li.classList.toggle('lead', front === r && r.pct > 10);
     c.li.classList.toggle('hot', !r.gone && !r.ms && r.pct >= 90 && v.race.phase === 'go');
@@ -580,21 +633,16 @@ function updateRivals(v) {
     const wins = who?.wins ?? 0;
     [...c.pips.children].forEach((pip, i) => pip.classList.toggle('won', i < wins));
   }
-  slide?.();
 }
-const percent = (n) => `${n}%`;
 
 // The cards stand in race order. When it changes they swim to their new places from wherever they are.
 function reorder(runners, order) {
   const cards = [];
   for (const r of runners) { const c = L.cards.get(r.id); if (c) cards.push([c, order.indexOf(r) + 1 || MAX_PLAYERS + 1]); }
   if (cards.every(([c, at]) => c.at === at)) return;
-  const from = calm.matches || cards.some(([c]) => !c.at) ? null : cards.map(([c]) => c.li.getBoundingClientRect());
-  for (const [c, at] of cards) c.li.style.order = c.at = at;
-  return from && (() => cards.forEach(([{ li }], n) => {
-    const to = li.getBoundingClientRect(), x = from[n].left - to.left, y = from[n].top - to.top;
-    if (x || y) li.animate([{ transform: `translate(${x}px, ${y}px)`, zIndex: y > 0 || x > 0 ? 1 : 0 }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.16, 1, .3, 1)' });
-  }));
+  const line = () => { for (const [c, at] of cards) c.li.style.order = c.at = at; };
+  if (cards.some(([c]) => !c.at)) line();
+  else flip(() => cards.map(([c]) => c.li), line, true);
 }
 
 // Not in this race: show one rival's real board, the leader's unless I tapped somebody.
@@ -647,13 +695,22 @@ function showResult(v) {
   $('#resText').textContent = line.trim();
   $('#result').hidden = false;
   scene('over', flag);
-  if (w.ms) roll($('#resTime'), w.ms, clock, 700, 0); else $('#resTime').textContent = '';
+  rolls.delete($('#resTime'));
+  $('#resTime').textContent = w.ms ? clock(w.ms) : '';
   $('#resChart').replaceChildren();
+  drawLesson($('#resCoach'), L.lesson); // before the chart, which is taller without one
   recap.chart($('#resChart'), { roster: v.roster, me: myId() });
-  drawLesson($('#resCoach'), L.lesson);
   replayResult(w.id, flag);
   $('#live').textContent = `${$('#resTitle').textContent}. ${line}`;
+  // the word goes first, however slow the machine: until it is gone the card stands still in its first, clear frame
+  const word = $('#big'), card = $('#result');
+  word.classList.remove('in');
   big('');
+  card.classList.add('wait');
+  Promise.allSettled(word.getAnimations().map((a) => a.finished)).then(() => {
+    card.classList.remove('wait');
+    if (w.ms) roll($('#resTime'), w.ms, clock, 700);
+  });
 }
 
 /* ---------- the winning run, played back ---------- */
@@ -702,7 +759,7 @@ function showPodium(v, entering) {
     li.dataset.who = p.id;
     won.append(n, el('small', '', wins(p)));
     step.append(won);
-    if (entering) roll(n, p.wins, String, 900, 0);
+    if (entering) roll(n, p.wins, String, 900);
     li.classList.toggle('away', !!p.away);
     li.append(badge(p.flag), el('b', '', p.name));
     if (p.away) li.append(el('small', 'aw-l', 'Away'));
@@ -751,9 +808,10 @@ function renderLobby(v) {
   }
   $('#count').textContent = `Racers, ${v.roster.length} of ${MAX_PLAYERS}`;
   const focused = document.activeElement?.dataset?.bot;
-  const here = new Set([...$$('#roster li')].map((li) => li.dataset.who)); // only who is new comes swimming in
-  if (document.body.dataset.screen !== 'lobby') here.clear();
-  $('#roster').replaceChildren(...v.roster.map((p, i) => {
+  // only who is new comes swimming in, who left drifts off from where they sat, and the rest closes up or makes room
+  const here = new Map(document.body.dataset.screen !== 'lobby' ? [] : [...$$('#roster li:not([inert])')].map((li) => [li.dataset.who, li]));
+  const left = [...here.values()].filter((li) => !v.roster.some((p) => p.id === li.dataset.who)).map((li) => [li, li.offsetTop]);
+  const rows = v.roster.map((p, i) => {
     const li = el('li'), who = el('span', 'who'), you = p.id === myId();
     li.dataset.who = p.id;
     li.classList.toggle('new', !here.has(p.id));
@@ -764,7 +822,9 @@ function renderLobby(v) {
     li.append(badge(p.flag), who);
     if (p.bot !== null && !boss) li.append(el('small', '', SKILLS[p.bot]));
     if (p.bot !== null && boss) {
-      const skill = el('button', 'btn', SKILLS[p.bot]);
+      const skill = el('button', 'btn'), word = el('span', '', here.get(p.id)?.querySelector('[data-bot]')?.textContent ?? SKILLS[p.bot]);
+      digits(word, SKILLS[p.bot]);
+      skill.append(word);
       skill.dataset.bot = p.id;
       skill.setAttribute('aria-label', `${p.name} plays ${SKILLS[p.bot]}. Change skill`);
       skill.addEventListener('click', () => { host.cycleBot(p.id); sync(); });
@@ -774,10 +834,20 @@ function renderLobby(v) {
       li.append(skill, x);
     }
     return li;
-  }));
+  });
+  flip(() => [...$$('#roster li:not([inert])'), $('#bAddBot')], () => {
+    $('#roster').replaceChildren(...rows);
+    $('#bAddBot').hidden = !boss || v.roster.length >= MAX_PLAYERS;
+  });
+  for (const [li, top] of left) {
+    li.classList.remove('new');
+    delete li.dataset.who;
+    Object.assign(li.style, { position: 'absolute', zIndex: -1, top: `${top}px`, width: '100%' });
+    $('#roster').append(li);
+    part(li);
+  }
   if (focused) $(`[data-bot="${focused}"]`)?.focus();
   for (const r of $$('#sizes input')) { r.checked = r.value === v.size; r.disabled = !boss; }
-  $('#bAddBot').hidden = !boss || v.roster.length >= MAX_PLAYERS;
   $('#bStart').hidden = !boss;
   const alone = v.roster.filter((p) => !p.away).length < 2;
   $('#bStart').disabled = alone;
@@ -860,7 +930,7 @@ function showDaily(date, lesson, run) {
   dareText = log.ghost(date) ?? run?.made ?? null;
   shared = log.shareText(date, window.claude?.use ? '' : location.origin + location.pathname).trim();
   $('#dailyTitle').textContent = `Daily dive #${d.number}`;
-  $('#dailyTime').textContent = clock(off ? run.ms : d.ms);
+  roll($('#dailyTime'), off ? run.ms : d.ms, clock, 700);
   const counted = off ? 'Off the record.' : `Cleared in ${d.tries} ${d.tries === 1 ? 'try' : 'tries'}. ${log.streak(date)} day streak.`;
   $('#dailyText').textContent = run?.verdict ? `${run.verdict} ${counted}` : counted;
   drawLesson($('#dailyCoach'), lesson);
@@ -943,7 +1013,7 @@ async function showLog() {
   const t = log.totals();
   const n = (value, one, many = `${one}s`) => `${value} ${value === 1 ? one : many}`;
   const times = Object.keys(SIZES).filter((size) => log.best(size)).map((size) => `${size} ${clock(log.best(size))}`);
-  $('#logTotals').textContent = `${n(t.races, 'race')}, ${n(t.wins, 'win')}, ${n(t.booms, 'boom')}, ${n(t.clears, 'clear')}.`;
+  roll($('#logTotals'), 100, (p) => `${['race', 'win', 'boom', 'clear'].map((w) => n(Math.round(t[`${w}s`] * p / 100), w)).join(', ')}.`, 600);
   $('#logBest').textContent = times.length ? `Best times: ${times.join(', ')}` : '';
 }
 
@@ -970,8 +1040,8 @@ function hear(id, i) {
 function paintSays() {
   for (const e of $$('[data-who]')) {
     const s = says.get(e.dataset.who), line = s && s.until > performance.now() ? REACTIONS[s.i] : '';
-    let tag = e.querySelector('.say');
-    if (!line) tag?.remove();
+    let tag = e.querySelector('.say:not([inert])');
+    if (!line) { if (tag) part(tag); }
     else {
       if (!tag) e.append(tag = el('span', 'say'));
       if (tag.textContent !== line) tag.textContent = line;
@@ -993,6 +1063,7 @@ function react(i) {
 pop.replaceChildren(...REACTIONS.map((line, i) => {
   const b = el('button', 'btn', line);
   b.type = 'button';
+  b.style.setProperty('--i', i);
   b.setAttribute('aria-keyshortcuts', String(i + 1));
   b.addEventListener('click', () => react(i));
   return b;
@@ -1036,6 +1107,7 @@ async function tapVoice() {
   if (joiningVoice || !canTalk()) return;
   const mine = attempt;
   joiningVoice = true;
+  paintVoice();
   try {
     const { joinVoice } = await import('./voice.js');
     const v = await joinVoice(() => { leaveVoice(); tellVoice(); toast('Your microphone went away, so voice is off.'); });
@@ -1088,11 +1160,12 @@ function hearVoices(prev) {
 // The buttons, and the part of the phrase box with everybody's switch. Called with every View, so it only draws news.
 function paintVoice() {
   const others = voice ? talkers() : [], can = canTalk();
-  const key = JSON.stringify([can, !!voice, micOn, others.map((p) => [p.id, p.name, hushed.has(p.lock ?? p.id)])]);
+  const key = JSON.stringify([can, !!voice, micOn, joiningVoice, others.map((p) => [p.id, p.name, hushed.has(p.lock ?? p.id)])]);
   if (key === voiceKey) return;
   voiceKey = key;
   for (const b of $$('.voice')) {
     b.hidden = !can;
+    b.setAttribute('aria-busy', String(joiningVoice));
     b.classList.toggle('in', !!voice);
     b.classList.toggle('live', !!voice && micOn);
     b.setAttribute('aria-label', !voice ? 'Join voice chat' : micOn ? 'Mute your microphone' : 'Unmute your microphone');
@@ -1226,7 +1299,7 @@ function step() {
   if (!L) return;
   // runs from my own go until I clear; stops where it is when the race ends
   if (view.race.phase === 'go' && L.goAt) L.shown = L.ms || performance.now() - L.goAt;
-  text('#time', clock(L.ms || L.shown || (L.field ? 0 : view.race.phase === 'go' ? view.race.t : 0)));
+  digits($('#time'), clock(L.ms || L.shown || (L.field ? 0 : view.race.phase === 'go' ? view.race.t : 0)));
   const r = view.race;
   if (L.sight && r.phase === 'go' && !document.hidden && r.t >= L.sight * 1000) {
     if (r.t <= (L.sight + 5) * 1000) sight(clamp(r.dive || 1, 1, SIGHTINGS.length));
@@ -1573,6 +1646,14 @@ function applyMute() {
 applyMute();
 for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => { audio.unlock(); bed(); }, { capture: true }); // every time: iPhones refuse some, and drop audio after a call
 document.addEventListener('click', (e) => { if (e.target.closest('.btn, #mode button')) audio.play('click'); });
+// the light on a slab stands where the mouse is
+addEventListener('pointermove', (e) => {
+  const b = e.pointerType === 'mouse' && e.target.closest?.('.btn');
+  if (!b) return;
+  const r = b.getBoundingClientRect();
+  b.style.setProperty('--x', `${e.clientX - r.left}px`);
+  b.style.setProperty('--y', `${e.clientY - r.top}px`);
+}, { passive: true });
 const on = (sel, fn) => { for (const b of $$(sel)) b.addEventListener('click', fn); };
 
 on('#bPrevMine', () => showMine(mineAt - 1));
@@ -1606,6 +1687,7 @@ on('#mOpen', () => setMode('open'));
 on('#mFlag', () => setMode('flag'));
 on('#bZoom', () => { renderer?.setZoom(renderer.zoom() > 1.001 ? 1 : 2); paintZoom(); });
 on('#bLog', showLog);
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented) $('#menu:not([hidden]) [data-v="log"]:not([hidden]) .back')?.click(); }); // defaultPrevented: it closed the story
 on('#bAddBot', () => { host?.addBot(); sync(); if ($('#bAddBot').hidden) $('#bStart').focus(); });
 for (const r of $$('#sizes input')) r.addEventListener('change', () => { host?.setSize(r.value); save('sweep-size', r.value); sync(); });
 const start = () => {

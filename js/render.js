@@ -2,7 +2,7 @@
 // moves on screen; only what lies below it shifts when the eye drifts, so nothing slides under a click.
 import * as THREE from '../vendor/three.module.min.js';
 import { SIZES } from './board.js';
-import { tileGeometry, ledgeGeometry, mineGeometry, poleGeometry, clothGeometry, depthShapes, rareShape } from './models.js';
+import { tileGeometry, ledgeGeometry, mineGeometry, poleGeometry, clothGeometry, depthShapes, rareShape, fishGeometry, shardGeometry } from './models.js';
 import { FLAGS, drawFlag } from './flags.js';
 
 const MAX = Math.max(...Object.values(SIZES).map(s => s.w * s.h)), SIDE = 32; // SIDE: height map, board plus a border
@@ -46,19 +46,25 @@ const CROSS = 9, RARE = [null,
   { size: 21, sway: [-.03, .25, 1.6], lit: 5 }, { size: 17, sway: [-.06, .5, 1.5], beat: 1.7, lit: 5 }, { size: 24, sway: [-.025, .2, 1], lit: 7 },
   { size: 19, sway: [-.02, .5, 1.8], lit: 7 }, { size: 36, sway: [-.04, .22, 1.3], lit: 7 },
 ];
+// The small fish of each depth: how many, how long, tiles per second, how far down, how far apart, colour, and how much of a flank shines by itself.
+const SCHOOL = [null,
+  { n: 60, size: .9, pace: 3.1, y: -5, loose: 1, hue: '#9cc9d0', lit: 0 }, { n: 46, size: 1.05, pace: 2.6, y: -5.5, loose: 1.15, hue: '#7ea6d8', lit: 0 },
+  { n: 30, size: .8, pace: 1.9, y: -5, loose: 1.5, hue: '#8fdcf4', lit: .85 }, { n: 20, size: .95, pace: 1.5, y: -5.5, loose: 1.7, hue: '#ffc98c', lit: .8 },
+  { n: 11, size: 1.15, pace: 1.1, y: -6, loose: 2.2, hue: '#a6f2cf', lit: .9 },
+], FISH = 60;
 // One camera for the whole game: every screen is a place around the board, and the way between two places is always swum. 'race' is the view the
 // player plays in, all zeros. tilt and turn: how we lean over the board, low: how far down the screen it lies, close: how near, wide: how strong the perspective, veil: how much of what is
-// far dissolves in the water, from and to: where that begins and ends (1 = as far as the middle of the board), dark: calm around the middle, air: snow and light on our side of the board, light: how much day falls in from above, however deep it is.
+// far dissolves in the water, from and to: where that begins and ends (1 = as far as the middle of the board), dark: calm around the middle, air: snow and light on our side of the board, light: how much day falls in from above, however deep it is, swell: how far the board breathes.
 const POSES = {
-  race: { tilt: 0, turn: 0, low: 0, close: 0, wide: 0, veil: 0, from: 1, to: 1.6, dark: 0, air: 0, light: 0 },
-  menu: { tilt: .36, turn: -.07, low: 0, close: .12, wide: .4, veil: 1, from: 1, to: 1.45, dark: 0, air: 1, light: 0 },
-  lobby: { tilt: .22, turn: .04, low: 0, close: .03, wide: .3, veil: .9, from: 1, to: 1.5, dark: 0, air: .7, light: 0 },
-  over: { tilt: 0, turn: 0, low: 0, close: 0, wide: 0, veil: 0, from: 1, to: 1.6, dark: .62, air: 0, light: 0 },
-  podium: { tilt: .4, turn: .06, low: .08, close: -.34, wide: .3, veil: .8, from: .5, to: 1.3, dark: .3, air: 1, light: .7 },
+  race: { tilt: 0, turn: 0, low: 0, close: 0, wide: 0, veil: 0, from: 1, to: 1.6, dark: 0, air: 0, light: 0, swell: 0 },
+  menu: { tilt: .36, turn: -.07, low: 0, close: .12, wide: .4, veil: 1, from: 1, to: 1.45, dark: 0, air: 1, light: 0, swell: 1 },
+  lobby: { tilt: .22, turn: .04, low: 0, close: .03, wide: .3, veil: .9, from: 1, to: 1.5, dark: 0, air: .7, light: 0, swell: .8 },
+  over: { tilt: 0, turn: 0, low: 0, close: 0, wide: 0, veil: 0, from: 1, to: 1.6, dark: .62, air: 0, light: 0, swell: 0 },
+  podium: { tilt: .56, turn: .06, low: .22, close: -.56, wide: .3, veil: .8, from: .5, to: 1.3, dark: .3, air: 1, light: .7, swell: 1 },
 };
-const PACE = 15, BLAST = 27, BUBBLES = 10;                        // tiles per second: the light of a clear, the pressure of a boom (at least)
+const PACE = 15, BLAST = 27, BUBBLES = 22;                        // tiles per second: the light of a clear, the pressure of a boom (at least)
 // The boom, in seconds: the hit mine holds its breath, everything goes, and THUD later the gas bubble falls in on itself, just as the word lands (style.css, #big.boom).
-const STUN = .07, THUD = .43, CHAIN = .12, SPARKS = 90, SPLINTERS = 3; // CHAIN: how long another mine swells before it goes off too, with so many splinters
+const STUN = .07, THUD = .43, CHAIN = .12, SPARKS = 90, SPLINTERS = 3, SHARDS = 4; // CHAIN: how long another mine swells before it goes off too, with so many splinters. SHARDS: pieces of each of the three kinds the hit tile breaks into
 const FRAME = 1 / 60, FAST = 1 / 80;                              // seconds: about 60 pictures a second, on screens quicker than 80 Hz
 const LAMPS = 7, STIRS = 3;                                      // must match the shaders
 
@@ -88,7 +94,7 @@ const DITHER = 'gl_FragColor.rgb += (hash(gl_FragCoord.xy) - .5) / 200.;'; // da
 const SOLID_VERT = `
 attribute float aFade; uniform float uT; uniform vec3 uVeil;
 #ifdef SEA
-  attribute float aGlow; uniform vec3 uSway; varying float vGlow;
+  attribute float aGlow; uniform vec3 uSway; uniform float uLit; varying float vGlow;
 #endif
 #ifdef BOARD
   flat varying vec4 vOwn; varying vec2 vAt; varying vec3 vHalf;
@@ -104,7 +110,11 @@ void main() {
     vAt = p.xz; vOwn = fract(sin(float(gl_InstanceID) * vec4(12.9898, 78.233, 37.719, 93.989)) * 4375.85); // no two stones alike
   #endif
   #ifdef SEA
-    vGlow = aGlow; p.z += max(p.x * uSway.x, 0.) * sin(p.x * uSway.y + uT * uSway.z);
+    float own = 0.; vGlow = aGlow;
+    #ifdef FISH
+      own = float(gl_InstanceID) * 2.4; vGlow = uLit * step(.05, abs(p.z)) * step(-.25, p.x) * step(abs(p.z), .13) * (.8 + .2 * sin(uT + own)); // a line of light along each flank
+    #endif
+    p.z += max(p.x * uSway.x, 0.) * sin(p.x * uSway.y + uT * uSway.z + own);
   #endif
   #ifdef USE_COLOR
     vC = color;
@@ -124,7 +134,7 @@ void main() {
   gl_Position = projectionMatrix * seen;
 }`;
 const SOLID_FRAG = `
-uniform sampler2D uTops, uMap; uniform vec2 uGrid; uniform vec3 uSun, uWater, uGlint, uEdge, uBoomC, uWaveC; uniform vec4 uBoom, uWave, uHeart;
+uniform sampler2D uTops, uMap; uniform vec2 uGrid; uniform vec3 uSun, uWater, uFar, uGlint, uEdge, uBoomC, uWaveC; uniform vec4 uBoom, uWave, uHeart;
 uniform vec3 uDay, uGlow, uLamp; uniform vec2 uWaveK; uniform float uMurk, uFly, uT, uAlive, uFlow, uSky, uAway, uShine, uRim, uRich; uniform vec3 uRare; uniform vec2 uReach;
 varying vec3 vP, vN, vC; varying vec2 vUv2; varying float vFade;
 #ifdef SEA
@@ -183,7 +193,7 @@ void main() {
   #endif
   if (uBoom.w > 0.) { vec3 b = uBoom.xyz - vP; float d2 = dot(b, b); col += uBoomC * uBoom.w * (.2 + .8 * max(dot(N, b) / sqrt(d2 + .01), 0.)) / (1. + d2 * .42); }
   if (uWave.w > 0.) { float w = length(vP.xz - uWave.xy) - uWave.z; col += uWaveC * uWave.w * exp(-w * w * uWaveK.x) * mix(uWaveK.y, 1., high) * N.y * .5 * step(-3., vP.y); }
-  col = mix(col, uWater, max(1. - exp(min(vP.y, 0.) * uMurk * (1. + wall * 2.2)), vFade));
+  col = mix(mix(col, uWater, 1. - exp(min(vP.y, 0.) * uMurk * (1. + wall * 2.2))), uFar, vFade);
   float a = 1.;
   #ifdef BOARD
     // living light from below finds the walls of the holes
@@ -230,10 +240,11 @@ ${STIR}
 void main() {
   vec2 v = vP / uSpan;
   float pool = exp(-dot(v + vec2(.35, .45), v + vec2(.35, .45)) * .9);
-  vec3 c = mix(uAbyss, uWater, .35 + .65 * pool * uSky);
+  float haze = uRich > 0. ? uRich * smoothstep(.25, .8, texture2D(uGrain, vP * .0035 + uDrift * vec2(.0011, -.0007)).a) : 0.; // clouds of milky water, so that no corner is ever black
+  vec3 c = mix(uAbyss, uWater, .42 + .58 * pool * uSky) + mix(uGlow, uGlint, .75) * (.006 + .04 * haze) * (.45 + .55 * uSky);
   float waves = uRich > 0. ? uRich * web(vP * .021, uDrift) : 0.;
   c += uGlint * (waves * .2 * (1. + uFlow) + .05) * (.2 + pool) * uSky;
-  c *= 1. - min(dot(v, v) * (.055 + .015 * sin(uT * .21)), .5); // the edges are darker, and that breathes
+  c *= 1. - min(dot(v, v) * (.035 + .012 * sin(uT * .21)), .3); // the edges are darker, and that breathes
   if (uWave.w > 0.) { float w = length(vP * .6 - uWave.xy) - uWave.z; c += uWaveC * uWave.w * exp(-w * w * uWaveK.x * .5) * .1; }
   #ifdef LIVING
   float fog = uRich > 0. ? uRich * sin(vP.x * .1 + sin(vP.y * .09 + uDrift * .06) * 1.7) * sin(vP.y * .11 + sin(vP.x * .07 - uDrift * .05) * 1.9) : 0.;
@@ -270,17 +281,17 @@ void main() {
   vK = vec3(smoothstep(-28., -20., y) * smoothstep(high, high - 3., y) * mix(.25 + .6 * aSeed.w, twinkle * (.75 + uFlow * .5) + woke, max(live, woke * .8)), max(live, woke), len / (size + len));
 }`;
 const SNOW_FRAG = `
-uniform vec3 uColor, uGlow, uPartyC; uniform float uParty; varying vec3 vK; varying vec2 vDir;
+uniform vec3 uColor, uGlow, uPartyC; uniform float uParty, uStage; varying vec3 vK; varying vec2 vDir;
 void main() {
   vec2 q = gl_PointCoord * 2. - 1.; q.y = -q.y;
   float along = dot(q, vDir), r = length(vec2(max(abs(along) - vK.z, 0.), q.x * vDir.y - q.y * vDir.x)) / (1. - vK.z), soft = max(1. - r, 0.), tail = mix(1., .5 + .5 * along, vK.z);
-  gl_FragColor = vec4(mix(uColor, mix(uGlow, uPartyC, uParty * .8), vK.y), min(vK.x * tail * tail * mix(smoothstep(1., .35, r), soft * soft * .6 + smoothstep(.36, .16, r) * .8, vK.y), 1.));
+  gl_FragColor = vec4(mix(uColor, mix(uGlow, uPartyC, max(uParty * .8, uStage)), vK.y), min(vK.x * tail * tail * mix(smoothstep(1., .35, r), soft * soft * .6 + smoothstep(.36, .16, r) * .8, vK.y), 1.));
   #include <colorspace_fragment>
 }`;
 
 // Shafts of daylight: long soft blades that hang from the surface along the light and sway. position: across -1..1 and along 0..1; aAt: where, how wide, which one
 const SHAFT_VERT = `
-uniform float uT, uAir, uEye; uniform vec2 uSpan; uniform vec3 uSun; attribute vec4 aAt; varying vec3 vK;
+uniform float uT, uAir, uEye, uStage; uniform vec2 uSpan; uniform vec3 uSun; attribute vec4 aAt; varying vec3 vK;
 void main() {
   float s = aAt.w * 6.283, tall = mix(-3., uEye * .5, uAir);
   vec3 down = normalize(-uSun + vec3(sin(uT * .17 + s), 0., cos(uT * .13 + s * 2.)) * .05);
@@ -288,13 +299,18 @@ void main() {
   p.xz += down.xz / down.y * (tall + 3.); // whatever its length, it goes through the same place in the board
   p += normalize(cross(down, cameraPosition - p)) * position.x * aAt.z * (1. + position.y + uAir);
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.);
+  if (uStage > 0.) { // on the podium they swing together into one fan of light that falls on the winner
+    float a = (aAt.x * .5 + .06 * sin(uT * .23 + s)) * .8, w = .05 + .05 * aAt.z;
+    vec2 at = vec2(a * (.25 + position.y * 1.15) + position.x * w * (.35 + 1.5 * position.y), 1.25 - 2.1 * position.y);
+    gl_Position = mix(gl_Position, vec4(at, -.5, 1.) * gl_Position.w, uStage);
+  }
   float y = position.y; vK = vec3(position.x, y, (.55 + .45 * sin(uT * .29 + s * 3.)) * (.7 + .3 * sin(uT * .67 + s)));
 }`;
 const SHAFT_FRAG = `
-uniform vec3 uGlint; uniform float uShafts; varying vec3 vK;
+uniform vec3 uGlint, uPartyC; uniform float uShafts, uStage; varying vec3 vK;
 void main() {
   float a = 1. - vK.x * vK.x;
-  gl_FragColor = vec4(uGlint, a * a * smoothstep(0., .3, vK.y) * smoothstep(1., .45, vK.y) * vK.z * uShafts);
+  gl_FragColor = vec4(mix(uGlint, uPartyC * .5 + uGlint * .4, uStage), a * a * smoothstep(0., .3, vK.y) * smoothstep(1., .45, vK.y) * vK.z * uShafts);
   #include <colorspace_fragment>
 }`;
 
@@ -315,7 +331,7 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
-// flat pooled marks: 0 disc, 1 ring, 2 rounded square outline with a dark casing (the keyboard cursor), 3 soft cloud, 4 bubble
+// flat pooled marks: 0 disc, 1 ring, 2 rounded square outline with a dark casing (the keyboard cursor), 3 soft cloud, 4 bubble, 5 fire, 6 pressure front, 7 light that breaks out round a tile
 const MARK_VERT = `
 attribute vec4 iA, iB; attribute vec3 iC; varying vec2 vQ; varying vec3 vC, vK;
 void main() {
@@ -328,6 +344,10 @@ void main() {
   float r = length(vQ), w = fwidth(r) + .001, a; vec3 c = vC;
   if (vK.x < .5) a = 1. - smoothstep(vK.y, 1., r);
   else if (vK.x < 1.5) a = smoothstep(vK.y - w, vK.y, r) * (1. - smoothstep(1. - w, 1., r));
+  else if (vK.x > 6.5) { // uneven, as a crack is. vK.y: a number of its own
+    vec2 q = abs(vQ); float d = length(max(q - .62, 0.)) + min(max(q.x, q.y), .62) - .75;
+    a = min(exp(-d * d * (d > 0. ? 260. : 700.)) * smoothstep(.3, .62, texture2D(uGrain, vQ * .2 + vK.y).a), 1.); c = mix(vC, vec3(1.), a * a * .35);
+  }
   else if (vK.x > 5.5) { a = smoothstep(vK.y, 1., r); a = a * a * a * (1. - smoothstep(1. - w, 1., r)); } // a pressure front: sharp outside, soft inside
   else if (vK.x > 4.5) { // fire that burns out into silt. vK.y: a whole number to tell them apart, plus the age from 0 to 1
     float age = fract(vK.y); vec2 q = vQ * (.3 - .1 * age) + floor(vK.y) * .37;
@@ -405,7 +425,7 @@ function bakeGrain(N = 256) {
 function paintDigits(canvas) {
   const P = canvas.height, g = canvas.getContext('2d');
   g.clearRect(0, 0, canvas.width, P);
-  g.font = `700 ${P * .6}px Unbounded, Onest, system-ui, sans-serif`;
+  g.font = `800 ${P * .6}px Unbounded, Onest, system-ui, sans-serif`;
   g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillStyle = '#fff';
   for (let n = 1; n < 9; n++) {
     const b = g.measureText(n), w = b.actualBoundingBoxLeft + b.actualBoundingBoxRight, h = b.actualBoundingBoxAscent + b.actualBoundingBoxDescent;
@@ -432,7 +452,7 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     return new THREE.Color(probe.fillStyle);
   };
   const INK = [null, 1, 2, 3, 4, 5, 6, 7, 8].map(n => n && token('--n' + n));
-  const C = { shock: token('--mine').lerp(token('--text'), .55), silt: new THREE.Color('#4d5a5c'), mine: token('--mine'), hot: token('--n5'), clear: token('--clear'), text: token('--text'), chip: token('--stroke') };
+  const C = { shock: token('--mine').lerp(token('--text'), .55), silt: new THREE.Color('#4d5a5c'), dust: new THREE.Color('#8fa5aa'), mine: token('--mine'), hot: token('--n5'), clear: token('--clear'), text: token('--text'), chip: token('--stroke') };
 
   // ---------- shared uniforms: one object each, so every material follows ----------
   const tops = new Float32Array(SIDE * SIDE).fill(-20);
@@ -441,8 +461,8 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     uT: { value: 0 }, uTops: { value: topsTex }, uGrain: { value: bakeGrain() }, uGrid: { value: new THREE.Vector2(1, 1) }, uSun: { value: SUN.clone() },
     uBoomC: { value: C.mine.clone() }, uWaveC: { value: C.clear.clone() }, uWaveK: { value: new THREE.Vector2(.5, 1) },
     uBoom: { value: new THREE.Vector4(0, 0, 0, 0) }, uWave: { value: new THREE.Vector4(0, 0, 0, 0) }, uFly: { value: 0 }, uSpan: { value: new THREE.Vector2(10, 10) },
-    uPx: { value: 30 }, uEye: { value: 40 }, uDrift: { value: 0 }, uFlow: { value: 0 }, uRush: { value: 0 }, uFall: { value: 0 }, uUnder: { value: new THREE.Vector2() }, uAway: { value: 0 }, uRich: { value: 1 }, uRare: { value: new THREE.Vector3() }, uReach: { value: new THREE.Vector2() },
-    uVeil: { value: new THREE.Vector3(0, 1, 2) }, uAir: { value: 0 }, uParty: { value: 0 }, uShafts: { value: 0 },
+    uPx: { value: 30 }, uEye: { value: 40 }, uDrift: { value: 0 }, uFlow: { value: 0 }, uRush: { value: 0 }, uFall: { value: 0 }, uUnder: { value: new THREE.Vector2() }, uAway: { value: 0 }, uFar: { value: new THREE.Color() }, uRich: { value: 1 }, uRare: { value: new THREE.Vector3() }, uReach: { value: new THREE.Vector2() },
+    uVeil: { value: new THREE.Vector3(0, 1, 2) }, uAir: { value: 0 }, uParty: { value: 0 }, uStage: { value: 0 }, uShafts: { value: 0 },
     uStir: { value: Array.from({ length: STIRS }, () => new THREE.Vector4()) },
     uLamps: { value: Array.from({ length: LAMPS }, () => new THREE.Vector4()) }, uLampC: { value: Array.from({ length: LAMPS }, () => new THREE.Color()) },
   };
@@ -473,11 +493,13 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   chip.setAttribute('color', new THREE.BufferAttribute(new Float32Array(chip.attributes.position.count * 3).fill(1), 3));
   const chips = many('Chips', chip, looseMat, CHIPS); chip.dispose();
 
+  const shardMat = solid(.55, {}); shardMat.transparent = true; // so that they are drawn after the fire, in front of it
+  const shards = [0, 1, 2].map(k => many('Shards' + k, shardGeometry(k), shardMat, SHARDS, 4));
   const digitCanvas = document.createElement('canvas'); digitCanvas.width = 2048; digitCanvas.height = 256;
   paintDigits(digitCanvas);
   const digitTex = new THREE.CanvasTexture(digitCanvas); digitTex.anisotropy = 4;
   let gone = false;
-  document.fonts?.load('700 100px Unbounded', '12345678').then(() => { if (!gone) { paintDigits(digitCanvas); digitTex.needsUpdate = true; } }, () => {});
+  document.fonts?.load('800 100px Unbounded', '12345678').then(() => { if (!gone) { paintDigits(digitCanvas); digitTex.needsUpdate = true; } }, () => {});
   const digits = many('Digits', new THREE.PlaneGeometry(.92, .92).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
     uniforms: { uMap: { value: digitTex }, uVeil: U.uVeil }, vertexShader: DIGIT_VERT, fragmentShader: DIGIT_FRAG, transparent: true, depthWrite: false,
   }), MAX, 2);
@@ -495,12 +517,12 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   snowGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(Float32Array.from({ length: (SNOW + GLOWING) * 4 }, (_, i) => chance(i, 5)), 4));
   const snowU = { ...U, uHalf: { value: new THREE.Vector2(1, 1) }, uColor: U.uEdge, uPartyC: { value: C.clear.clone() } };
   add('Snow', new THREE.Points(snowGeo, new THREE.ShaderMaterial({ uniforms: snowU, vertexShader: SNOW_VERT, fragmentShader: SNOW_FRAG, transparent: true, depthWrite: false })), 1);
-  const SHAFTS = 7, shaftGeo = new THREE.BufferGeometry(), blade = [], hang = [];
+  const SHAFTS = 9, shaftGeo = new THREE.BufferGeometry(), blade = [], hang = [];
   for (let i = 0; i < SHAFTS; i++) for (const [x, y] of [[-1, 0], [1, 0], [1, 1], [-1, 0], [1, 1], [-1, 1]]) {
-    blade.push(x, y, 0); hang.push(-1.5 + 2.3 * (i + chance(i, 31) * .8) / SHAFTS, -.9 + 1.1 * chance(i, 32), .5 + 1.3 * chance(i, 33), chance(i, 34));
+    blade.push(x, y, 0); hang.push(-1.5 + 3 * (i + chance(i, 31) * .8) / SHAFTS, -.9 + 1.1 * chance(i, 32), .5 + 1.3 * chance(i, 33), chance(i, 34));
   }
   shaftGeo.setAttribute('position', new THREE.Float32BufferAttribute(blade, 3)); shaftGeo.setAttribute('aAt', new THREE.Float32BufferAttribute(hang, 4));
-  const shafts = add('Shafts', new THREE.Mesh(shaftGeo, new THREE.ShaderMaterial({ uniforms: U, vertexShader: SHAFT_VERT, fragmentShader: SHAFT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })), .8);
+  const shafts = add('Shafts', new THREE.Mesh(shaftGeo, new THREE.ShaderMaterial({ uniforms: snowU, vertexShader: SHAFT_VERT, fragmentShader: SHAFT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending })), .8);
   // the lights a shape carries: one halo per lamp, and the middle and colour of the brightest as its heart
   const lit = new Map();
   function lightsOf(geometry) {
@@ -538,16 +560,18 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     m.userData = { life, lights, salt }; m.visible = false;
     return m;
   }
-  const marks = markSheet(112, { uAbyss: U.uAbyss, uHot: { value: C.hot }, uGrain: U.uGrain });
+  const fishU = { uMurk: U.uHaze, uSway: { value: new THREE.Vector3(-.42, 4.5, 10) }, uHeart: { value: new THREE.Vector4() }, uLamp: { value: C.text }, uShine: { value: 1.5 }, uRim: { value: 0 }, uLit: { value: 0 } };
+  const fishes = many('Fish', fishGeometry(), solid(0, { SEA: '', FISH: '' }, fishU), FISH, .1); fishes.mesh.material.transparent = true;
+  const marks = markSheet(240, { uAbyss: U.uAbyss, uHot: { value: C.hot }, uGrain: U.uGrain });
   add('Marks', marks.mesh, 3);
 
   // ---------- board state ----------
-  const airX = new Float32Array(BUBBLES), airZ = new Float32Array(BUBBLES), airAt = new Float32Array(BUBBLES).fill(-9); // bubbles: where from, since when
+  const airX = new Float32Array(BUBBLES), airZ = new Float32Array(BUBBLES), airAt = new Float32Array(BUBBLES).fill(-9); let airs = 0; // bubbles: where from, since when
   let board = null, field = null, cells = 0, cols = 1, rows = 1, turned = false;
   let time = 0, busy = 0, calm = calmQuery.matches, hovered = -1, pressed = -1;
   let boomAt = -1, boomCell = -1, rush = BLAST, waveAt = -1, ringX = 0, ringZ = 0, nopeAt = -1, nopeCell = -1;
   const f32 = () => new Float32Array(MAX);
-  const X = f32(), Z = f32(), Y = f32(), inkX = f32(), inkZ = f32(), from = f32(), start = f32(), span = f32(), lift = f32(), flagAt = f32();
+  const X = f32(), Z = f32(), Y = f32(), inkX = f32(), inkZ = f32(), from = f32(), start = f32(), span = f32(), lift = f32(), trail = f32(), flagAt = f32(), breath = f32(); // breath: when a finished number lights up, trail: light left behind by the pointer, below 0 the shadow of a fish
   const colOf = i => (turned ? Math.floor(i / board.w) : i % board.w);
   const rowOf = i => (turned ? board.w - 1 - i % board.w : Math.floor(i / board.w));
   const cellAt = (c, r) => (c < 0 || r < 0 || c >= cols || r >= rows ? -1 : turned ? c * board.w + board.w - 1 - r : r * board.w + c);
@@ -564,7 +588,7 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     layout();
     const o = b.start.length ? b.start[0] : 0;
     for (let i = 0; i < cells; i++) {
-      flagAt[i] = -9; lift[i] = 0; start[i] = -9; span[i] = .5; from[i] = Y[i] = topOf(i);
+      flagAt[i] = breath[i] = -9; lift[i] = 0; start[i] = -9; span[i] = .5; from[i] = Y[i] = topOf(i);
       if (!rise || (f.open[i] && !b.nums[i])) continue;
       if (!calm) from[i] = Y[i] = -11;
       start[i] = time + (calm ? 0 : .3 * Math.hypot(X[i] - X[o], Z[i] - Z[o]) / Math.hypot(cols, rows) + .06 * chance(i, 1));
@@ -684,7 +708,19 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     U.uEye.value = away ? eye.length() : eyeH; U.uUnder.value.set(eye.x, eye.z);
     U.uVeil.value.set(cam.veil, cam.from * U.uEye.value, cam.to * U.uEye.value); U.uAir.value = cam.air;
   }
-  const steer = e => { if (e.pointerType === 'mouse') { aimX = clamp(e.clientX / innerWidth * 2 - 1, -1, 1); aimZ = clamp(e.clientY / innerHeight * 2 - 1, -1, 1); } };
+  // the wake of the pointer, and what a tap does to the water, on every screen but the race
+  const hand = { x: 0, y: 0, moved: 0, near: false, tapAt: -9, tapX: 0, tapZ: 0 };
+  function under(clientX, clientY) { // the point of the board below a point of the screen, however the camera hangs
+    va.set(clientX / W * 2 - 1, 1 - clientY / H * 2, .5).unproject(camera).sub(eye);
+    return va.multiplyScalar(-eye.y / Math.min(va.y, -1e-4)).add(eye);
+  }
+  function tap(e) {
+    if (calm || !place || !POSES[place].swell) return;
+    const { x, z } = under(e.clientX, e.clientY); hand.tapAt = time; hand.tapX = x; hand.tapZ = z;
+    stirUp(x, z, .8); scare(x, z, 11, 3.5);
+  }
+  addEventListener('pointerdown', tap);
+  const steer = e => { if (e.pointerType === 'mouse') { hand.moved += Math.hypot(e.clientX - hand.x, e.clientY - hand.y); hand.x = e.clientX; hand.y = e.clientY; hand.near = true; aimX = clamp(e.clientX / innerWidth * 2 - 1, -1, 1); aimZ = clamp(e.clientY / innerHeight * 2 - 1, -1, 1); } };
   addEventListener('pointermove', steer);
 
   // follow the line of sight down from the tile tops until it meets a top or a wall
@@ -734,13 +770,13 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     if (k >= 1 || calm) { ring.at = -1; U.uWave.value.w = 0; } else U.uWave.value.set(ring.x, ring.z, t * ring.pace, ring.power * (1 - k) * Math.min(1, t * 6));
   }
   const pulse = (strength = 1) => sendRing(0, 0, U.uGlow.value, { pace: 15, last: 1.1, power: .7 * clamp(+strength || 0, 0, 2), wide: 1.6, low: .15 });
-  function celebrate({ flag } = {}) { if (flag) setGlow(flag); rings = 3; ringAt = time; cheer(7); }
+  function celebrate({ flag } = {}) { if (flag) setGlow(flag); rings = 3; ringAt = time; partyAt = calm ? -9 : time; cheer(7); scare(0, 0, 18, 12); wake(1); }
   // plankton that wakes in the flag's colour and rises
-  let cheerTo = -9, rings = 0, ringAt = 0;
+  let cheerTo = -9, rings = 0, ringAt = 0, partyAt = -9;
   const cheer = s => { cheerTo = Math.max(cheerTo, time + s); };
   function drawCheer(dt) {
-    U.uParty.value = clamp(U.uParty.value + dt * (time < cheerTo && !calm ? 2.5 : -.6), 0, 1); U.uFall.value += dt * U.uParty.value * .2;
-    if (rings && time >= ringAt) { rings--; ringAt = time + .9; sendRing(0, 0, glowC, { pace: 12, last: 2.4, power: .8, wide: 2.6 }); }
+    U.uParty.value = clamp(U.uParty.value + dt * (time < cheerTo && !calm ? 2.5 : -.6), .6 * cam.light, 1); U.uFall.value += dt * U.uParty.value * .2;
+    if (rings && time >= ringAt) { rings--; ringAt = time + .9; sendRing(0, 0, glowC, { pace: 12, last: 2.4, power: 1, wide: 2.6 }); hand.tapAt = time; hand.tapX = hand.tapZ = 0; } // and the stones jump with it
   }
 
   // ---------- events ----------
@@ -752,26 +788,37 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
       case 'open':
         if (!ev.cells.length) break;
         ringX = X[ev.from ?? ev.cells[0].i]; ringZ = Z[ev.from ?? ev.cells[0].i]; // a clear wave starts at the last tile opened
-        stirAt[stirs] = time; stirBy[stirs] = Math.min(1, .45 + ev.cells.length * .03); U.uStir.value[stirs].set(ringX, ringZ, 0, 0); stirs = (stirs + 1) % STIRS;
+        stirUp(ringX, ringZ, Math.min(1, .45 + ev.cells.length * .03));
         for (const { i, d = 0 } of ev.cells) {
-          from[i] = Y[i]; start[i] = time + (calm ? 0 : Math.min(d * .024, .42)); span[i] = board.nums[i] ? .3 : .65;
+          from[i] = Y[i]; start[i] = time + (calm ? 0 : Math.min(d * .024, .42)); span[i] = board.nums[i] ? .26 : .65;
         }
         if (ev.cells.length > 9) { // a big one sends its light over the board and lets go of some air
           sendRing(ringX, ringZ, U.uGlow.value, { pace: 26, last: .9, power: Math.min(.7, .3 + ev.cells.length * .01), wide: 1.5, low: .12 });
           const holes = ev.cells.filter(c => !board.nums[c.i]);
-          for (let n = 0; n < Math.min(BUBBLES, 3 + holes.length / 4) && holes.length; n++) { const { i } = holes[Math.floor(chance(n, time) * holes.length)]; airX[n] = X[i]; airZ[n] = Z[i]; airAt[n] = start[i] + .12 + n * .05; }
-        }
-        wake(1.3); break;
-      case 'flag': flagAt[ev.i] = time; wake(.4); break;
+          for (let n = 0; n < Math.min(12, 3 + holes.length / 4) && holes.length; n++) { const { i } = holes[Math.floor(chance(n, time) * holes.length)]; blow(X[i], Z[i], start[i] + .12 + n * .05); }
+        } else for (let n = 0; n < 3; n++) blow(ringX, ringZ, time + .06 + n * .07);
+        finish(ev.cells); if (!moving) scare(ringX, ringZ, 6 + ev.cells.length * .1, 3); wake(1.3); break;
+      case 'flag': flagAt[ev.i] = time; finish([ev]); wake(.9); break;
       case 'nope': nopeAt = time; nopeCell = ev.i; wake(.4); break;
       case 'clear': // big: main.js may ask for more at the end of a match
-        waveAt = time; sendRing(ringX, ringZ, glowC, { pace: PACE, last: ev.big ? 2.4 : 1.9, power: ev.big ? 1.5 : 1.1, wide: ev.big ? 3 : 1.8 });
+        waveAt = time; scare(ringX, ringZ, 14, 14); sendRing(ringX, ringZ, glowC, { pace: PACE, last: ev.big ? 2.4 : 1.9, power: ev.big ? 1.5 : 1.1, wide: ev.big ? 3 : 1.8 });
         cheer(ev.big ? 5 : 2.2); if (ev.big) { rings = 2; ringAt = time + .9; } wake(2.2); break;
       case 'boom':
-        boomAt = time; boomCell = ev.i ?? board.mines.indexOf(1); ringX = X[boomCell]; ringZ = Z[boomCell]; wake(1.6); // which mine got a rival is not known
+        boomAt = time; boomCell = ev.i ?? board.mines.indexOf(1); ringX = X[boomCell]; ringZ = Z[boomCell]; scare(ringX, ringZ, 26, 16); wake(1.6); // which mine got a rival is not known
         rush = Math.max(BLAST, Math.hypot(Math.abs(ringX) + cols / 2, Math.abs(ringZ) + rows / 2) / .55); // from a corner of a large board it has to be quicker to reach everybody in time
         sendRing(ringX, ringZ, C.shock, { pace: rush, last: .95, power: .9, wide: 1.2 }); ring.at += STUN;
         chips.mesh.count = calm ? 0 : CHIPS;
+    }
+  }
+
+  const blow = (x, z, at) => { airX[airs] = x; airZ[airs] = z; airAt[airs] = at; airs = (airs + 1) % BUBBLES; };
+  // A number whose mines are all flagged and that has nothing left to open is finished: one soft breath of light, once. Only looks at what the player sees.
+  function finish(changed) {
+    for (const { i } of changed) for (let q = 0; q < 9; q++) {
+      const n = cellAt(colOf(i) + q % 3 - 1, rowOf(i) + Math.floor(q / 3) - 1); if (n < 0 || !field.open[n] || !board.nums[n]) continue;
+      let shut = 0, flagged = 0;
+      for (let p = 0; p < 9; p++) { const m = cellAt(colOf(n) + p % 3 - 1, rowOf(n) + Math.floor(p / 3) - 1); if (m >= 0 && !field.open[m]) { shut++; flagged += field.flags?.[m] ? 1 : 0; } }
+      if (shut !== flagged || flagged !== board.nums[n]) breath[n] = -9; else if (breath[n] < 0) breath[n] = Math.max(time, start[n]) + .2 + .04 * Math.hypot(X[n] - X[i], Z[n] - Z[i]);
     }
   }
 
@@ -794,10 +841,11 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   }
 
   // ---------- one frame of the board ----------
-  // straight up: position, width, height
+  // straight up, or as the swell leans it: position, width, height
+  const crackC = new THREE.Color(); let leanX = 0, leanZ = 0;
   function stand({ M, F }, k, x, y, z, s, sy, fade) {
     const o = k * 16;
-    M[o] = M[o + 10] = s; M[o + 5] = sy; M[o + 1] = M[o + 2] = M[o + 4] = M[o + 6] = M[o + 8] = M[o + 9] = 0;
+    M[o] = M[o + 10] = s; M[o + 5] = sy; M[o + 1] = leanX * s; M[o + 4] = -leanX * sy; M[o + 6] = -leanZ * sy; M[o + 9] = leanZ * s; M[o + 2] = M[o + 8] = 0;
     M[o + 12] = x; M[o + 13] = y; M[o + 14] = z; M[o + 15] = 1; F[k] = fade;
   }
   const hide = (set, k) => stand(set, k, 0, 0, 0, 0, 0, 1);
@@ -817,14 +865,21 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
   }
 
   function drawFlagAt(i, n, y, posed, fade) {
-    const k = clamp((time - flagAt[i]) / .22, 0, 1), up = field.flags?.[i], s = up ? (calm ? 1 : lerp(.55, 1, back(k))) : 1 - k;
-    if (!up && k >= 1) return n;
+    // planted: the pole comes down hard, then the cloth snaps open and silt puffs up. Pulled out: the same way back, quicker.
+    const t = time - flagAt[i], up = field.flags?.[i];
+    if (!up && t > .2) return n;
+    const cloth = calm ? 1 : up ? lerp(.08, 1, back(clamp((t - .09) / .16, 0, 1))) : 1 - .92 * clamp(t / .07, 0, 1), foot = -.23; // foot: where the cloth hangs on the pole
+    let g = FLAG;
     if (posed) { m4.toArray(poles.M, n * 16); poles.F[n] = fade; }
     else { // nudged against the perspective, so it never leans over a neighbour's digit
-      const z = Z[i] - (Z[i] - eyeH * look.lean) / eyeH * .5 + .04, g = FLAG * (calm ? 1 : s);
-      stand(poles, n, X[i] - X[i] / eyeH * .5, y + (calm ? 0 : up ? 1.6 * (1 - k) ** 2 : k * .8), z, g, g, calm ? Math.max(fade, up ? 1 - k : k) : 0);
+      const z = Z[i] - (Z[i] - eyeH * look.lean) / eyeH * .5 + .04, pull = clamp((t - .04) / .16, 0, 1), hit = up && t > .1 ? .22 * Math.exp((.1 - t) * 16) * Math.cos((t - .1) * 40) : 0;
+      if (!calm && !up) g *= 1 - pull ** 3;
+      stand(poles, n, X[i] - X[i] / eyeH * .5, y + (calm ? 0 : up ? 1.7 * (1 - clamp(t / .1, 0, 1) ** 2) : 1.2 * pull * pull), z, g, g * (1 - hit), calm ? Math.max(fade, clamp(up ? 1 - t / .2 : t / .2, 0, 1)) : 0);
+      const puff = calm || !extra ? 1 : (t - (up ? .1 : .04)) / .5; // silt from under the foot
+      if (puff > 0 && puff < 1) for (let q = 0; q < 4; q++) { const a = q * 1.7 + i, d = .1 + .34 * out3(puff); marks.push(3, X[i] - .24 + Math.cos(a) * d, .1, Z[i] + .3 + Math.sin(a) * d * .7, .1 + .22 * out3(puff), .3, (up ? .6 : .4) * (1 - puff) ** 1.5, C.dust); }
     }
     for (let j = n * 16; j < n * 16 + 16; j++) cloths.M[j] = poles.M[j];
+    if (!posed) { cloths.M[n * 16] *= cloth; cloths.M[n * 16 + 1] *= cloth; cloths.M[n * 16 + 12] += foot * g * (1 - cloth); }
     cloths.F[n] = poles.F[n];
     return n + 1;
   }
@@ -833,28 +888,43 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     const blown = boomAt >= 0, since = time - boomAt, fadeOut = blown && calm ? clamp(since / .5, 0, 1) : 0;
     const waved = waveAt >= 0 ? (time - waveAt) * PACE : -1;
     const asks = press >= 0 && field.open[press] ? press : -1, askC = colOf(asks), askR = rowOf(asks); // a pressed number dips the tiles it touches
+    const swell = calm ? 0 : cam.swell, cool = Math.exp(-dt * 1.4), tapped = time - hand.tapAt, push = clamp(hand.moved / tile * .5, 0, 1) + (hand.near ? .3 : 0);
+    if (swell > .01 && hand.near) under(hand.x, hand.y);
+    const handX = va.x, handZ = va.z; hand.moved *= Math.exp(-dt * 6);
+    crackC.copy(U.uGlow.value).lerp(U.uGlint.value, .4);
     let flags = 0;
     for (let i = 0; i < cells; i++) {
       const open = field.open[i], num = board.nums[i], k = clamp((time - start[i]) / span[i], 0, 1), waiting = open && time < start[i];
       const asked = asks >= 0 && !open && Math.abs(colOf(i) - askC) < 2 && Math.abs(rowOf(i) - askR) < 2;
-      const want = blown ? 0 : asked ? -.12 : i === press ? (open ? 0 : -.14) : i === hover && !open ? .1 : 0;
+      const want = blown ? 0 : waiting && !calm && start[i] - time < .13 ? .24 : asked ? -.12 : i === press ? (open ? 0 : -.14) : i === hover && !open ? .1 : 0;
       lift[i] = lerp(want, lift[i], Math.exp(-dt * 26));
       let y = calm ? (num || !open ? topOf(i) : 0) : waiting ? from[i] : from[i] < -5 ? lerp(from[i], topOf(i), back(k)) : open ? lerp(from[i], num ? topOf(i) : -13, sink(k)) : topOf(i);
-      if (waiting && !calm && start[i] - time < .1) y += .1 - (start[i] - time); // the wave lifts it, then it goes
       if (open && !num && k >= 1) y = -20;
       let x = X[i];
       const nope = nopeAt >= 0 && i === nopeCell ? Math.max(0, 1 - (time - nopeAt) / .3) : 0;
       if (waved >= 0 && !calm) { const w = Math.hypot(X[i] - ringX, Z[i] - ringZ) - waved; y += .3 * Math.exp(-w * w * .6); }
       if (!calm) x += Math.sin((time - nopeAt) * 55) * .09 * nope;
+      const crack = calm || blown || !open || from[i] < -5 ? 1 : (time - start[i] + .05) / .26, sigh = calm ? 0 : Math.sin(Math.PI * clamp((time - breath[i]) / .75, 0, 1)) * (breath[i] > 0 ? 1 : 0), planted = time - flagAt[i] - .1;
+      if (!calm && !open && planted > 0 && planted < .2 && field.flags?.[i]) y -= .13 * Math.sin(Math.PI * planted / .2); // the stone gives under the pole
       Y[i] = y; y += lift[i];
+      if (crack > 0 && crack < 1 && extra) marks.push(7, x, .03, Z[i], .64, chance(i, 41), .8 * Math.sin(Math.PI * Math.sqrt(crack)), crackC);
+      let crest = 0;
+      if (swell > .001) {
+        const a = X[i] * .42 + Z[i] * .2 - time * 1.05, b = Z[i] * .47 - X[i] * .15 - time * .7;
+        crest = swell * (.22 * Math.sin(a) + .16 * Math.sin(b)); y += crest; leanX = swell * (.13 * Math.cos(a) - .03 * Math.cos(b)); leanZ = swell * (.06 * Math.cos(a) + .1 * Math.cos(b));
+        if (hand.near) trail[i] = Math.max(trail[i], push * Math.exp(-((X[i] - handX) ** 2 + (Z[i] - handZ) ** 2) * .35));
+        if (tapped < 2.5) { const w = Math.hypot(X[i] - hand.tapX, Z[i] - hand.tapZ) - tapped * 11, p = Math.exp(-w * w * .5 - tapped * 1.5); y += .5 * p * swell; trail[i] = Math.max(trail[i], p); }
+        y += .4 * swell * Math.max(trail[i], 0);
+      } else leanX = leanZ = 0;
+      trail[i] *= cool;
       tops[(rowOf(i) + 1) * SIDE + colOf(i) + 1] = open && !num ? Math.max(y, -20) : y;
 
       if (from[i] < -5 && time < start[i] && !calm) { hide(tiles, i); hide(tiles, MAX + i); hide(ledges, i); hide(digits, i); continue; } // still down there
       const s = from[i] < -5 && !calm ? Math.min(k * 4, 1) : 1;
       const asLedge = open && num && !waiting, asTile = !open || waiting || (!num && k < 1);
-      const glow = (1 + (chance(i, 9) - .5) * .1) * (i === hover ? (open ? 1.25 : 1.75) : 1) * (i === press && !open ? .82 : asked ? 1.35 : 1) * (1 + nope * .5) * (open && !calm && from[i] > -5 ? 1 + (num ? .3 : .9) * Math.max(0, 1 - Math.abs(time - start[i] - .02) / .22) : 1); // lit as the wave passes
+      const glow = (1 + (chance(i, 9) - .5) * .1) * (i === hover ? (open ? 1.25 : 1.75) : 1) * (1 + crest * .7) * (1 + .22 * sigh) * (i === press && !open ? .82 : asked ? 1.35 : 1) * (1 + nope * .5) * (open && !calm && from[i] > -5 ? 1 + (num ? .3 : .9) * Math.max(0, 1 - Math.abs(time - start[i] - .02) / .22) : 1); // lit as the wave passes
       const fade = Math.max(fadeOut, calm ? (open && !num ? k : asTile && !open ? 1 - k : 0) : 0);
-      tint(tiles, i, glow, glow, glow); tint(tiles, MAX + i, 1, 1, 1);
+      const wet = swell * trail[i]; tint(tiles, i, glow * (1 + (wet > 0 ? .5 : .8) * wet), glow * (1 + (wet > 0 ? 1.5 : .8) * wet), glow * (1 + (wet > 0 ? 1.7 : .8) * wet)); tint(tiles, MAX + i, 1, 1, 1);
 
       if (blown && !calm) {
         if (i === boomCell) { // swells, glows, and is gone
@@ -878,18 +948,18 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
         if (!open) flags = drawFlagAt(i, flags, y, false, clamp(fadeOut * 4, 0, 1));
       } else hide(tiles, i);
       if (asLedge) {
-        const d = -topOf(i), fresh = clamp((time - start[i]) / .1, 0, 1), g = glow * lerp(2.2, 2.35 - d, k); // shallow ledges catch more light
+        const d = -topOf(i), fresh = clamp((time - start[i]) / .1, 0, 1), g = glow * lerp(2.2, 2.35 - d, k) * (1 + .7 * Math.max(wet, 0)); // shallow ledges catch more light
         stand(ledges, i, x, y, Z[i], s, s, Math.max(fadeOut, calm ? 1 - fresh : 0)); tint(ledges, i, g, g, g);
         stand(tiles, MAX + i, x, y - .02, Z[i], s, s * (BASE - d - .02) / .55, fadeOut);
         // a taller neighbour hides part of the ledge: the digit moves to the middle of the rest
         const q = d / eyeH * .5, c = colOf(i), r = rowOf(i), dx = X[i] * q, dz = (Z[i] - eyeH * look.lean) * q, ease = k < 1 ? 1 : 1 - Math.exp(-dt * 14);
         inkX[i] += (dx * hides(cellAt(c - Math.sign(dx), r), d) - inkX[i]) * ease; inkZ[i] += (dz * hides(cellAt(c, r - Math.sign(dz)), d) - inkZ[i]) * ease;
-        stand(digits, i, x + inkX[i], y + .015, Z[i] + inkZ[i], 1, 1, 0);
+        const pop = calm || from[i] < -5 ? 1 : lerp(.55, 1, back(clamp((time - start[i]) / .2, 0, 1))) + .06 * sigh; stand(digits, i, x + inkX[i], y + .015, Z[i] + inkZ[i], pop, pop, 0);
         const risen = from[i] < -5 ? clamp(k * 3 - 2, 0, 1) : fresh;
-        ink.array[i * 2] = num - 1; ink.array[i * 2 + 1] = risen * (1 - fadeOut); INK[num].toArray(digits.K, i * 3);
+        ink.array[i * 2] = num - 1; ink.array[i * 2 + 1] = risen * (1 - fadeOut); const hue = INK[num], pale = .45 * sigh; tint(digits, i, lerp(hue.r, 1, pale), lerp(hue.g, 1, pale), lerp(hue.b, 1, pale));
       } else { hide(ledges, i); hide(digits, i); if (!asTile) hide(tiles, MAX + i); }
     }
-    poles.mesh.count = cloths.mesh.count = flags;
+    poles.mesh.count = cloths.mesh.count = flags; leanX = leanZ = 0;
     for (let i = cells; i < MAX; i++) { hide(tiles, i); hide(tiles, MAX + i); hide(ledges, i); hide(digits, i); }
     if (blown) drawBlast(since);
     ink.needsUpdate = topsTex.needsUpdate = true;
@@ -906,8 +976,21 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     tint(chips, k, c.r * g, c.g * g, c.b * g);
   }
 
+  // the stone that lay on the mine, in pieces: the big ones fly high and slow, still glowing on the way up
+  function shatter(bang, fade) {
+    for (let k = 0; k < 3; k++) for (let j = 0; j < SHARDS; j++) {
+      const q = k * SHARDS + j, a = q * 2.4 + chance(q, 11), t = Math.max(bang, 0), go = 1 - Math.exp(-3 * t), late = Math.max(0, t - .25), near = .12 + .26 * chance(q, 12), far = near + (1.8 + 5.5 * chance(q, 13)) * go;
+      va.set(ringX + Math.cos(a) * far, go * (4 + 10 * chance(q, 14)) - 8 * late * late, ringZ + Math.sin(a) * far);
+      quat.setFromAxisAngle(axis.set(Math.sin(a), chance(q, 15) - .5, -Math.cos(a)).normalize(), go * (3 + 5 * chance(q, 16)) + t);
+      const z = bang > 0 ? 1.4 + 1.1 * chance(q, 17) : 0, h = Math.exp(-3.2 * t);
+      m4.compose(va, quat, vb.set(z, z, z)).toArray(shards[k].M, j * 16); shards[k].F[j] = fade; tint(shards[k], j, 1 + 5 * h, 1 + 2.2 * h, 1 + .9 * h);
+    }
+    for (const set of shards) sent(set);
+  }
+
   function drawBlast(since) {
     const bang = since - STUN; let n = 0;
+    if (!calm) shatter(bang, clamp(since * 1.7 - 1.35, 0, 1));
     if (!calm) for (let k = 0; k < SPARKS; k++) fling(k, ringX, ringZ, bang, 11, .3);
     for (let i = 0; i < cells; i++) if (board.mines[i]) {
       const hit = i === boomCell;
@@ -917,8 +1000,8 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
         const wait = Math.hypot(X[i] - ringX, Z[i] - ringZ) / rush + .04, t = hit ? since : bang - wait, pop = hit ? bang : t - CHAIN - .32 * chance(i, 71);
         const s = hit ? 1.5 * clamp(since / STUN, 0, 1) : t > 0 ? back(clamp(t / .14, 0, 1)) * (1 + .35 * clamp(1 + pop * 9, 0, 1)) : 0, g = hit ? 2.4 : 1 + 2.2 * clamp(1 + pop * 9, 0, 1);
         stand(mines, n, X[i], .3, Z[i], pop > 0 ? 0 : s, pop > 0 ? 0 : s, 0); tint(mines, n, g, g * .85, g * .7);
+        for (let j = 0; j < SPLINTERS; j++) fling(SPARKS + n * SPLINTERS + j, X[i], Z[i], hit ? 0 : pop, 4, .22);
         if (!hit) {
-          for (let j = 0; j < SPLINTERS; j++) fling(SPARKS + n * SPLINTERS + j, X[i], Z[i], pop, 4, .22);
           if (pop > 0 && pop < .55 && (extra || i & 1)) { // a slow phone gets half of the fires
             if (pop < .12) marks.push(3, X[i], .3, Z[i], 1.7, .5, .6 * (1 - pop / .12), C.mine);
             marks.push(5, X[i], .3, Z[i], .5 + 1.2 * out3(clamp(pop / .3, 0, 1)), 1 + i % 23 + pop / .56, 1, C.mine);
@@ -970,7 +1053,10 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     diveAt = time; diving = dive; swapped = false;
     if (dive && time - roseAt < .05) holdBoard(); // the board was set a moment ago: it rises after the fall too
   }
-  function holdBoard() { roseAt = -9; letGo(HOLD - waited); }
+  function holdBoard() { // there is time during a countdown: the board is dealt out in one slow wave from the opening
+    roseAt = -9; for (let i = 0; i < cells; i++) if (start[i] > -9) { start[i] = time + (start[i] - time) * 2.4; span[i] = .56; }
+    letGo(HOLD - waited); wake(HOLD + 1.6);
+  }
   // the board that was here sinks into the dark, the new one waits for that
   function letGo(wait) {
     if (leaving && passAt < 0) passAt = time;
@@ -1031,6 +1117,65 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     while (lamps < LAMPS) U.uLamps.value[lamps++].w = 0;
   }
 
+  // ---------- the school ----------
+  // Every fish follows the same way a little later than the one before it, on its own side of it, held by a soft spring: so they turn one after the
+  // other, and a fright is only a push. Outside a race the way leads over the stones and back below them, in a race it stays below.
+  const pos = new Float32Array(FISH * 3), vel = new Float32Array(FISH * 3), nose = new Float32Array(FISH * 3), goalWas = new Float32Array(FISH * 3), way = new THREE.Vector3();
+  let swum = 1.2, above = 0, fear = 0, schoolOf = 0, seaX = 10, seaZ = 10; // sea: half of what is free on screen, in tiles
+  function route(s, y) {
+    const wide = seaX > seaZ, up = Math.sin(s), u = Math.cos(s) * ((wide ? seaX : seaZ) + 3), v = (Math.sin(s * .5 + .6) * .42 + up * .34) * (wide ? seaZ : seaX) + Math.sin(s * 3) * 1.1;
+    way.set(wide ? u : v, lerp(y + up * 1.4, up > 0 ? up * 3 : up * 1.4 - up * y, above), wide ? v : -u);
+    const stage = U.uStage.value; return stage ? way.lerp(va.set(Math.cos(s) * seaX * .72, 5 + Math.sin(s * 2) * 1.5, -up * seaZ * .55 - seaZ * .15), stage) : way; // round the winner
+  }
+  // away from here: x, z, how hard, how far it is felt
+  function scare(x, z, push, reach) {
+    if (calm) return;
+    fear = Math.max(fear, Math.min(1, push / 14));
+    for (let i = 0; i < FISH; i++) {
+      const o = i * 3, dx = pos[o] - x + chance(i, 91) - .5, dz = pos[o + 2] - z + chance(i, 92) - .5, d = Math.hypot(dx, dz) || 1, p = push * Math.exp(-d / reach) / d;
+      vel[o] += dx * p; vel[o + 2] += dz * p; vel[o + 1] -= push * Math.exp(-d / reach) * .15;
+    }
+  }
+  function drawFish(dt) {
+    const { n, size, pace, y, loose, hue, lit } = SCHOOL[shown], count = Math.round(n * extra), step = Math.max(dt, .001);
+    const far = 2 * fit * Math.max(1 + cam.close, .2); seaX = (W - (insets?.left || 0) - (insets?.right || 0)) / far; seaZ = (H - (insets?.top || 0) - (insets?.bottom || 0)) / far;
+    const free = place && POSES[place].air > 0, fresh = schoolOf !== shown || calm;
+    above += ((free ? 1 : 0) - above) * (calm ? 1 : 1 - Math.exp(-dt * (free ? 1.2 : 6))); fear *= Math.exp(-dt * .9);
+    if (fresh) { schoolOf = shown; fishU.uLit.value = lit; shade.set(hue); for (let i = 0; i < FISH; i++) { const g = .75 + .5 * chance(i, 93); tint(fishes, i, shade.r * g, shade.g * g, shade.b * g); } }
+    const turn = pace / (Math.max(seaX, seaZ) + 3); if (!calm) swum += dt * turn * (1 + flowing + fear);
+    const w = lerp(1.9, .55, fear), k = 1 - Math.exp(-dt * 7);
+    for (let i = 0; i < count; i++) {
+      const o = i * 3, late = chance(i, 94) ** 1.4 * 7 * loose, side = (chance(i, 95) + chance(i, 96) - 1) * 4.2 * loose, t = calm ? 20 : time, at = (calm ? .9 : swum) + (i % 3 ? 0 : 2.8) - late * turn / pace * 1.2;
+      route(at, y); // every third one belongs to a smaller group on the other side of the way
+      const gx = way.x + (seaX > seaZ ? 0 : side) + Math.sin(t * .6 + i) * .35, gy = way.y + (chance(i, 97) - .5) * 1.8 * loose * (1 - .6 * above), gz = way.z + (seaX > seaZ ? side : 0) + Math.cos(t * .5 + i * 2) * .35;
+      const goal = [gx, gy, gz]; let v2 = 0;
+      for (let a = 0; a < 3; a++) {
+        const q = o + a, pull = fresh ? 0 : (goal[a] - goalWas[q]) / step;
+        if (fresh) { pos[q] = goal[a]; vel[q] = 0; } else { vel[q] += (w * w * (goal[a] - pos[q]) + 2 * w * (clamp(pull, -9, 9) - vel[q])) * dt; pos[q] += vel[q] * dt; }
+        goalWas[q] = goal[a]; v2 += vel[q] * vel[q];
+      }
+      const v = Math.sqrt(v2); let fx, fy, fz;
+      if (v > .05) { fx = nose[o] + (vel[o] / v - nose[o]) * k; fy = nose[o + 1] + (vel[o + 1] / v * .6 - nose[o + 1]) * k; fz = nose[o + 2] + (vel[o + 2] / v - nose[o + 2]) * k; }
+      else { const { x, z } = way; route(at + .02, y); fx = way.x - x; fy = 0; fz = way.z - z; }
+      const l = Math.hypot(fx, fy, fz) || 1; fx /= l; fy /= l; fz /= l;
+      nose[o] = fx; nose[o + 1] = fy; nose[o + 2] = fz;
+      // x along the body, then a roll that runs through the school and lets the flanks flash
+      const h = Math.hypot(fx, fz) || 1, rx = -fz / h, rz = fx / h, ux = -fy * rz, uy = fx * rz - fz * rx, uz = fy * rx;
+      const roll = .55 * Math.sin(t * 1.3 - late * .5) + (chance(i, 98) - .5) * .5, c = Math.cos(roll), s = Math.sin(roll), z = size * (.72 + .5 * chance(i, 99)) * (1 + .45 * U.uStage.value), M = fishes.M, m = i * 16;
+      M[m] = fx * z; M[m + 1] = fy * z; M[m + 2] = fz * z; M[m + 3] = 0;
+      M[m + 4] = (ux * c + rx * s) * z; M[m + 5] = uy * c * z; M[m + 6] = (uz * c + rz * s) * z; M[m + 7] = 0;
+      M[m + 8] = (rx * c - ux * s) * z; M[m + 9] = -uy * s * z; M[m + 10] = (rz * c - uz * s) * z; M[m + 11] = 0;
+      M[m + 12] = pos[o]; M[m + 13] = pos[o + 1] + hoist; M[m + 14] = pos[o + 2]; M[m + 15] = 1;
+      let dark = 0;
+      if (board && pos[o + 1] > .2) { const c = cellAt(Math.round(pos[o] + .4 * pos[o + 1] + (cols - 1) / 2), Math.round(pos[o + 2] + .5 * pos[o + 1] + (rows - 1) / 2)); if (c >= 0) trail[c] += (-.55 - trail[c]) * k; } // its shadow on the stones
+      else if (board && !free) { // below closed tiles it goes dark, or it would sparkle through the gaps between them while somebody thinks
+        const d = eyeH / (eyeH - pos[o + 1]), c = cellAt(Math.round(eyeX + (pos[o] - eyeX) * d + (cols - 1) / 2), Math.round(eyeZ + (pos[o + 2] - eyeZ) * d + (rows - 1) / 2)); if (c >= 0 && !field.open[c]) dark = 1;
+      }
+      fishes.F[i] += (dark - fishes.F[i]) * k;
+    }
+    fishes.mesh.count = count; fishes.mesh.visible = count > 0; sent(fishes);
+  }
+
   // ---------- something rare ----------
   const rares = []; // one mesh per depth, kept
   let rare = null, rareAt = 0, aside = 0;
@@ -1061,6 +1206,7 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     U.uRare.value.set(x, z, .3 * here); U.uReach.value.set(1 / (wide ? l * l : w * w), 1 / (wide ? w * w : l * l));
   }
 
+  function stirUp(x, z, much) { stirAt[stirs] = time; stirBy[stirs] = much; U.uStir.value[stirs].set(x, z, 0, 0); stirs = (stirs + 1) % STIRS; }
   // quick clean opens: the water runs a little faster and brighter, and every open sends a ring of light through it
   function drawFlow(dt, flow) {
     flowing += (clamp(+flow || 0, 0, 1) - flowing) * (1 - Math.exp(-dt * 3));
@@ -1104,22 +1250,24 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     if (simpler) U.uRich.value = Math.max(0, U.uRich.value - dt); // the extras fade out over a second
     calm = calmQuery.matches;
     time += dt; U.uT.value = calm ? 20 : time;
-    glide(dt, cursor); aim(dt); changeDepth(dt); drawFlow(dt, flow); drawDeep(); drawRare();
+    glide(dt, cursor); aim(dt); changeDepth(dt); drawFlow(dt, flow); drawDeep(); drawFish(dt); drawRare();
+    U.uFar.value.copy(U.uWater.value).lerp(U.uGlint.value, .05 * U.uSky.value + .02); // what fades into the distance takes the colour the water has there
     water.material = rare || U.uAlive.value + U.uRush.value + flowing > .01 ? living : plain;
     snowGeo.setDrawRange(0, Math.round((SNOW + GLOWING * Math.min(1, U.uAlive.value + U.uRush.value + U.uParty.value)) * (.4 + .6 * U.uRich.value)));
     const since = time - boomAt, blast = boomAt >= 0;
     const bang = since - STUN;
+    for (const { mesh } of shards) mesh.visible = blast && !calm;
     U.uFly.value = blast && !calm ? clamp(bang * 8, 0, 1) : 0;
     U.uBoom.value.set(ringX, 1.2, ringZ, !blast || calm ? 0 : bang < 0 ? 4 * since / STUN : 11 * Math.exp(-bang * 6)); // white hot, then coral
     if (blast) U.uBoomC.value.copy(C.text).lerp(C.hot, clamp(bang * 9, 0, 1)).lerp(C.mine, clamp(bang * 5, 0, 1));
     drawCheer(dt); drawRing();
     if (board) {
       if (hover !== hovered || press !== pressed) { hovered = hover; pressed = press; wake(.3); }
-      if (!sinkOld() && (time <= busy || !dt)) drawCells(dt, hover, press);
+      if (!sinkOld() && (time <= busy || !dt || cam.swell > .001)) drawCells(dt, hover, press);
       if (blast && !calm) drawFire(since);
       if (cursor >= 0 && cursor < cells && !blast) marks.push(2, X[cursor], .02, Z[cursor], .66 + (calm ? 0 : Math.sin(time * 4) * .02), Math.max(.075, 1.4 / tile), 1, C.text);
     }
-    U.uShafts.value = .3 * Math.max(U.uSky.value, cam.light) * extra * (1 + cam.air * .5); shafts.visible = U.uShafts.value > .01;
+    U.uStage.value = clamp(cam.light / POSES.podium.light, 0, 1); U.uShafts.value = .3 * Math.max(U.uSky.value, cam.light) * extra * (1 + cam.air * .5) * (1 + 1.4 * U.uStage.value * Math.exp(Math.min(partyAt - time, 0) * .9)); shafts.visible = U.uShafts.value > .01;
     drawAir(); drawGloom(dt);
     marks.flush();
     renderer.render(scene, camera);
@@ -1127,7 +1275,7 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
 
   // the shaders the first dive and the first boom need are built now, not in the middle of them
   const warm = new THREE.Group(); warm.add(new THREE.Mesh(water.geometry, living), new THREE.Mesh(marks.mesh.geometry, marks.mesh.material), new THREE.Points(snowGeo, haloOf({ ...U, uSway: { value: axis }, uShine: { value: 1 } })));
-  renderer.compile(warm, camera, scene);
+  for (const o of [warm, shards[0].mesh]) renderer.compile(o, camera, scene);
 
   resize();
   window.scene = scene; window.__renderer__ = renderer; window.__THREE_CAMERA__ = camera;
@@ -1136,7 +1284,7 @@ export function createRenderer(canvas, { auto = !navigator.webdriver } = {}) {
     setBoard, setDepth, setScene, pulse, celebrate, sighting, onEvent, draw, resize, pick, move, rectOf, zoomBy, panBy, setZoom, zoom: () => mag,
     dispose() {
       gone = true;
-      removeEventListener('pointermove', steer);
+      removeEventListener('pointermove', steer); removeEventListener('pointerdown', tap);
       for (const m of [...seas, ...rares].flat().filter(Boolean)) { scene.remove(m); m.traverse(o => { o.material.dispose(); o.geometry.dispose(); }); } // models.js keeps the arrays, this only frees the GPU
       scene.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); if (o.isInstancedMesh) o.dispose(); });
       plain.dispose(); for (const o of warm.children) o.material.dispose();
