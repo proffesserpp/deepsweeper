@@ -19,13 +19,38 @@
 .rc-lead { stroke-width: .8; opacity: .6; }
 .rc-badge-ring { fill: none; stroke: var(--text); stroke-width: 1.2; }
 
-/* the line draws itself (js/recap.js); marks land as its head passes, the badges as it arrives */
+/* One story (js/recap.js): my line runs, the rivals follow, marks land as their head passes, the badges come out of
+   the line ends; then the coach's proof is laid (--rc-at). Everything moves in; opacity only hides the first moment. */
 .rc-wipe { transform-box: fill-box; transform-origin: left; }
 .rc-head-core { fill: var(--text); }
-.rc-pop { transform-box: fill-box; transform-origin: center; }
+.rc-jolt { transform-origin: 0 0; }
+.rc-pop, .rc-land, .rc-burst { transform-box: fill-box; transform-origin: center; }
+.rc-finish { transform-box: fill-box; transform-origin: bottom; }
+.rc-burst { fill: none; stroke: var(--clear); stroke-width: 1.5; }
+.rc-in { animation: rc-clock 1800ms linear; }
+.rc-in .rc-wipe { animation: rc-wipe 700ms linear backwards; }
 .rc-in .rc-pop { animation: rc-mark var(--dur-2) var(--ease-spring) backwards; }
-.rc-in .rc-badges, .rc-in .rc-finish { animation: rc-fade var(--dur-2) var(--ease-out) backwards; }
-@keyframes rc-fade { from { opacity: 0; } }
+.rc-in .rc-finish { animation: rc-rise var(--dur-2) var(--ease-out) backwards; }
+.rc-in .rc-land { animation: rc-land 260ms linear backwards; }
+.rc-in .rc-burst { animation: rc-burst 420ms var(--ease-out); }
+.rc-in .rc-badge { animation: rc-out var(--dur-2) var(--ease-spring) backwards; }
+@keyframes rc-clock { from { opacity: 1; } }
+@keyframes rc-wipe { from { transform: scaleX(0); } }
+@keyframes rc-jolt { 20% { transform: translate(-3px, 0) scale(2.2); } 50% { transform: translate(2px, 0) scale(.8); } 75% { transform: translate(-1px, 0) scale(1.15); } }
+@keyframes rc-rise { from { transform: scaleY(0); } }
+@keyframes rc-land {
+  0% { opacity: 0; transform: translateY(-18px); animation-timing-function: cubic-bezier(.5, 0, .9, .4); }
+  20% { opacity: 1; }
+  60% { transform: none; }
+  74% { transform: translateY(1px) scale(1.35, .65); }
+}
+@keyframes rc-burst { 0% { opacity: .9; transform: scale(.4); } 100% { opacity: 0; transform: scale(2.6); } }
+@keyframes rc-out { 0% { opacity: 0; transform: translateX(-10px); } 25% { opacity: 1; } }
+
+#resCoach { --rc-at: 1050ms; }
+.rc-hop { animation: rc-hop 260ms linear backwards; }
+@keyframes rc-hop { 35% { transform: translateY(-5px); } 70% { transform: translateY(1px); } }
+.rc-drop { transform-box: fill-box; transform-origin: bottom; animation: rc-land 300ms linear backwards; }
 
 /* proof and sentence are one thing, on the chart's left and right edges */
 .rc-coach {
@@ -85,8 +110,8 @@
 .rc-dash { fill: var(--text); fill-opacity: .1; stroke: var(--text); stroke-width: 1.2; stroke-dasharray: 3 2; }
 .rc-safe { fill: var(--clear); fill-opacity: .28; stroke: var(--clear); stroke-width: 2.4; }
 .rc-mark { transform-box: fill-box; transform-origin: center; animation: rc-mark var(--dur-2) var(--ease-spring) backwards; }
-@keyframes rc-mark { from { opacity: 0; transform: scale(1.5); } }
+@keyframes rc-mark { 0% { opacity: 0; transform: scale(1.7); } 25% { opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .rc-in .rc-pop, .rc-in .rc-badges, .rc-in .rc-finish, .rc-mark { animation: none; }
+  .rc-in, .rc-in :is(.rc-wipe, .rc-pop, .rc-finish, .rc-land, .rc-burst, .rc-badge), .rc-hop, .rc-drop, .rc-mark { animation: none; }
 }

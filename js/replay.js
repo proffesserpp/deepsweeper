@@ -5,6 +5,7 @@ import { FLAGS } from './flags.js';
 
 export const MAX_RUNNERS = 16, MAX_FRAMES = 300;   // shortcut: two races at most, 16 runners, 300 opens each, the newest kept when full
 const MAX_MS = 36e5, FLASH = 420, RING = 26;       // a tile that just opened glows for FLASH ms; RING ms per step of the wave
+const FALL = 170, PLANT = 240, CARD = 3;           // the stone of an opened tile falls; a flag is planted; seconds of run in the card
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 
 export function createRecorder() {
@@ -83,6 +84,7 @@ export function timeline(run) {
 }
 
 const active = new WeakMap();   // canvas -> its running replay, so a second play stops the first
+const back = p => 1 + 2.1 * (p - 1) ** 3 + 1.1 * (p - 1) ** 2;   // overshoots about 6 % once
 const ease = p => 1 - (1 - p) ** 3, unease = q => 1 - Math.cbrt(1 - q);
 
 // When each tile lights on screen (ms of playback): tiles that opened together run outwards from their middle.
@@ -97,6 +99,7 @@ function schedule({ board: { w, mines }, at, end }, D) {
   });
   const rank = new Float32Array(at.length);
   let last = 0, tip = -1, n = 0;
+  const path = [];                              // where the runner stood, and when
   // by time, not by arrival: the tiles no frame caught share the end
   for (const [when, tiles] of [...batches].sort((a, b) => a[0] - b[0])) {
     const mid = f => tiles.reduce((s, i) => s + f(i), 0) / tiles.length;
@@ -108,13 +111,15 @@ function schedule({ board: { w, mines }, at, end }, D) {
       lit[i] = (end > 0 ? unease(when / end) * D : 0) + (far[k] - near) * RING;
       last = Math.max(last, lit[i]);
     });
+    path.push([lit[tip], tip]);
     n++;
   }
-  return { lit, last, rank, tip };
+  return { lit, last, rank, tip, path };
 }
 
 // Draws the run on the canvas: it fills the canvas width, the height follows the board. The opens take at most
 // `seconds` (sped up when the run is longer, real time when shorter), then the winner's flags go up on the mines.
+// In the card it starts when its turn in the story comes (replay-go, replay.css) and takes CARD seconds at most.
 // The last frame stays: the path (early tiles dark, late ones light), the flags, the last tile pale. still: the finished board at once.
 export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
   active.get(canvas)?.stop();
@@ -123,12 +128,14 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
   const { board, end } = tl, { w, h, mines } = board;
   const css = getComputedStyle(document.documentElement), token = n => css.getPropertyValue(n).trim();
   const shut = token('--stroke'), open = token('--deep'), light = token('--text'), dark = token('--abyss');
+  const intro = still ? null : canvas.getAnimations?.().find(a => a.animationName === 'replay-go');
+  if (intro) seconds = Math.min(seconds, CARD);
   const accent = FLAGS.find(f => f.id === run.flag)?.color ?? token('--clear');
   canvas.style.setProperty('--rp-accent', accent);
 
   const dpr = globalThis.devicePixelRatio || 1;
   const cssW = canvas.clientWidth || 200, cell = cssW / w, cssH = cell * h;
-  canvas.style.height = `${cssH}px`;
+  Object.assign(canvas.style, { height: '', aspectRatio: `${w} / ${h}` });   // keeps its shape when the card changes size
   canvas.width = Math.round(cssW * dpr);
   canvas.height = Math.round(cssH * dpr);
   const g = canvas.getContext('2d');
@@ -136,9 +143,9 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
   const gap = Math.max(0.05, 0.5 / cell), side = 1 - 2 * gap;
 
   const D = Math.min(seconds * 1000, end);
-  const { lit, last, rank, tip } = schedule(tl, D);
+  const { lit, last, rank, tip, path } = schedule(tl, D);
   const raise = i => last + FLASH * 0.4 + (i % w + Math.floor(i / w)) * 14;   // the flags, from the upper left
-  const SWEEP = 600, done = last + FLASH * 0.4 + (w + h) * 14 + 200;   // then one band of light crosses the finished board
+  const SWEEP = 600, done = last + FLASH * 0.4 + (w + h) * 14 + PLANT;   // then one band of light crosses the finished board
   const total = done + SWEEP;
 
   const fill = (x, y, color, alpha = 1, sw = side, sh = side) => {
@@ -153,45 +160,60 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
       // the closing band of light, from the upper left
       const shine = Math.max(0, 1 - Math.abs((now - done) / SWEEP * (w + h + 8) - 4 - col - row) / 4);
       if (lit[i] <= now) {
-        const age = (now - lit[i]) / FLASH, glow = Math.max(0, 1 - age);
-        const sink = 0.18 * Math.max(0, 1 - age * 3);   // the tile gives: it arrives small and settles
+        const since = now - lit[i], glow = Math.max(0, 1 - since / FLASH), p = rank[i];
+        const knock = since >= FALL && since < FALL + 90 ? 0.09 : 0;   // the floor gives once as the stone hits it
         fill(x, y, open);
-        const p = rank[i];
-        fill(x + sink, y + sink, accent, Math.min(1, 0.14 + 0.78 * p + 0.7 * glow * glow + 0.3 * shine), side - 2 * sink, side - 2 * sink);
-        fill(x + sink, y + sink, light, Math.max(0, p - 0.6) * 0.6, side - 2 * sink, side - 2 * sink);   // the end of the run is lightest, whatever the colour
-        if (glow > 0.5) fill(x, y, light, (glow - 0.5) * 0.8);
+        fill(x, y + knock, accent, Math.min(1, 0.14 + 0.78 * p + 0.7 * glow * glow + 0.3 * shine));
+        fill(x, y + knock, light, Math.max(0, p - 0.6) * 0.6);   // the end of the run is lightest, whatever the colour
+        if (since < FALL) {                             // the stone lets go, drops and tips away, solid all the way
+          const q = (since / FALL) ** 2, sw = side * (1 - 0.8 * q);
+          fill(x + (side - sw) / 2 + ((col + row) % 2 ? 0.2 : -0.2) * q, y + (side - sw) / 2 + 0.45 * q, shut, 1, sw, sw * (1 - 0.3 * q));
+          fill(x + (side - sw) / 2 + ((col + row) % 2 ? 0.2 : -0.2) * q, y + (side - sw) / 2 + 0.45 * q, light, 0.3, sw, 0.1);
+        }
         continue;
       }
-      fill(x, y, shut);                               // stone, lit from the upper left
-      fill(x, y, light, 0.2, side, 0.1);
-      fill(x, y, light, 0.1, 0.1, side);
-      fill(x, y + side - 0.12, dark, 0.45, side, 0.12);
-      if (shine > 0) fill(x, y, light, 0.25 * shine);
-      const up = mines[i] ? Math.min(1, Math.max(0, (now - raise(i)) / 200)) : 0;
+      const up = mines[i] ? Math.min(1, Math.max(0, (now - raise(i)) / PLANT)) : 0;
+      const dip = up > 0.4 && up < 0.7 ? 0.1 : 0, ty = y + dip;   // the tile takes the blow
+      fill(x, ty, shut);                              // stone, lit from the upper left
+      fill(x, ty, light, 0.2, side, 0.1);
+      fill(x, ty, light, 0.1, 0.1, side);
+      fill(x, ty + side - 0.12, dark, 0.45, side, 0.12);
+      if (shine > 0) fill(x, ty, light, 0.25 * shine);
       if (up > 0) {
-        const cx = col + 0.5, cy = row + 0.5 + (1 - ease(up)) * 0.25;
-        g.globalAlpha = up;
-        g.fillStyle = light;
-        g.fillRect(cx - 0.32, cy - 0.4, 0.14, 0.82);
+        const q = Math.min(1, up / 0.4), cloth = up < 0.4 ? 0.3 : 0.3 + 0.7 * back((up - 0.4) / 0.6);
+        const cx = col + 0.5, cy = row + 0.5 + dip - 0.7 * (1 - q * q);
+        fill(cx - 0.32, cy - 0.4, light, 1, 0.14, 0.82);
         g.fillStyle = accent;                         // big enough to read as a flag on a 6 px tile
-        g.beginPath(); g.moveTo(cx - 0.18, cy - 0.42); g.lineTo(cx + 0.44, cy - 0.14); g.lineTo(cx - 0.18, cy + 0.16); g.fill();
-        g.globalAlpha = 1;
+        g.beginPath(); g.moveTo(cx - 0.18, cy - 0.42); g.lineTo(cx - 0.18 + 0.62 * cloth, cy - 0.14); g.lineTo(cx - 0.18, cy + 0.16); g.fill();
       }
     }
-    if (tip >= 0 && lit[tip] <= now) {   // where the run ended: a pale tile with a dark dot, clear at 6 px in every flag colour
-      const x = tip % w, y = Math.floor(tip / w);
-      fill(x, y, light);
-      g.fillStyle = dark;
-      g.beginPath(); g.arc(x + 0.5, y + 0.5, 0.22, 0, 7); g.fill();
-    }
+    runner(now);
+  }
+  // The runner: a pale tile with a dark dot, clear at 6 px in every flag colour. It runs ahead of the path it wakes
+  // and drops onto the last tile, where it stays.
+  function runner(now) {
+    let k = path.length - 1;
+    while (k >= 0 && path[k][0] > now) k--;
+    if (k < 0 || tip < 0) return;
+    const [t, i] = path[k], from = path[k - 1]?.[1] ?? i;
+    const ends = k === path.length - 1;
+    const q = Math.min(1, (now - t) / (ends ? 260 : 90));
+    let x = i % w, y = Math.floor(i / w), sx = 1, sy = 1;
+    if (!ends) { x += (from % w - x) * (1 - ease(q)); y += (Math.floor(from / w) - y) * (1 - ease(q)); }
+    else if (q < 0.6) { const fall = 1 - (q / 0.6) ** 2; y -= 1.6 * fall; sx = sy = 1 + 0.5 * fall; }
+    else if (q < 0.85) { sx = 1.35; sy = 0.7; }        // it lands, and gives once
+    const cx = x + 0.5, cy = y + 0.5;
+    fill(cx - side * sx / 2, cy + side / 2 - side * sy, light, 1, side * sx, side * sy);
+    g.fillStyle = dark;
+    g.beginPath(); g.arc(cx, cy + side / 2 - side * sy / 2, 0.22, 0, 7); g.fill();
   }
 
   const DONE = 1e12;                               // finite: a mine's time is Infinity and must stay after it
   if (still || !(D > 0)) { draw(DONE); return { stop() {} }; }
 
-  let raf = 0;
-  const t0 = performance.now();
+  let raf = 0, t0 = 0, over = false;
   const stop = () => {
+    over = true;
     cancelAnimationFrame(raf);
     draw(DONE);
     if (active.get(canvas)?.stop === stop) active.delete(canvas);
@@ -201,8 +223,14 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
     if (t < total) { draw(t); raf = requestAnimationFrame(frame); }
     else { draw(DONE); active.delete(canvas); }   // the end: the finished board, settled
   };
-  draw(0);
-  raf = requestAnimationFrame(frame);
+  const start = () => {
+    if (over) return;
+    t0 = performance.now();
+    raf = requestAnimationFrame(frame);
+  };
+  draw(intro ? -1 : 0);                            // before its turn: a closed board, no runner yet
   active.set(canvas, { stop });
+  if (intro) intro.finished.then(start, () => over || draw(DONE));   // taken away before its turn (a phone turned round): the finished run
+  else start();
   return { stop };
 }

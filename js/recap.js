@@ -6,9 +6,8 @@ import { FLAGS, flagImage } from './flags.js';
 const NS = 'http://www.w3.org/2000/svg';
 const MAX_RUNNERS = 16, MAX_PTS = 1200, MAX_BOOMS = 60;   // shortcut: caps per race, ~20 min at one point a second
 const X0 = 40, Y0 = 10;                                  // chart units are CSS px: the chart is drawn for its own width
-// the entrance, in ms: my line draws itself from LEAD for DRAW; marks land as its head passes them
-const LEAD = 150, DRAW = 800, EASE = 'cubic-bezier(.33, 1, .68, 1)';   // ease-out cubic, so passing() can invert it
-const passing = p => LEAD + DRAW * (1 - Math.cbrt(1 - Math.min(1, Math.max(0, p))));
+// the story, in ms from the card starting to rise: it is in place at 400, so my line runs from LEAD for DRAW, the rivals follow LATE behind; marks land as their line's head passes
+const LEAD = 350, DRAW = 700, LATE = 150, STORY = 1800;
 const calm = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 let uid = 0;                                             // gradient and clip ids, one set per chart drawn
 
@@ -112,11 +111,12 @@ export function createRecap() {
     const svg = el('svg', { class: 'rc-chart', role: 'img', 'aria-label': label });
     const id = `rc${++uid}`;
     let drawn = 0;
-    const born = performance.now();
 
-    // A redraw during the entrance (the replay narrows the column right after) carries on where it was.
+    // A redraw during the entrance (the replay narrows the column right after) carries on where it was. The clock is
+    // a CSS animation on the chart itself, so it runs with the marks it stands for, and once it is over, so is the story.
     function draw(width) {
-      const since = performance.now() - born, enter = since < LEAD + DRAW + 300 && !calm();
+      const since = !drawn ? 0 : svg.getAnimations?.().find(a => a.animationName === 'rc-clock')?.currentTime ?? STORY;
+      const enter = since < STORY && !calm();
       const W = Math.round(Math.min(640, Math.max(160, width || 300)));
       // a 360 px phone has no height to spare; a race without a boom has no lesson, so style.css lets the chart fill its place (min-height)
       const H = Math.round(Math.max(Math.min(180, Math.max(W < 340 ? 118 : 132, W * 0.32)), parseFloat(getComputedStyle(container).minHeight) || 0));
@@ -128,8 +128,9 @@ export function createRecap() {
       const Y = p => Y1 - (p / 100) * (Y1 - Y0);
       svg.replaceChildren();
       svg.classList.toggle('rc-in', enter);
-      const wipeAt = x => passing((x - X0 + 6) / (X1 - X0 + 12));   // when the drawing edge reaches x
-      const after = (node, ms) => { if (enter) node.style.animationDelay = `${Math.round(ms - since)}ms`; return node; };
+      const at = ms => `${Math.round(ms - since)}ms`;
+      const passing = (x, mine) => LEAD + (mine ? 0 : LATE) + DRAW * Math.min(1, Math.max(0, (x - X0 + 6) / (X1 - X0 + 12)));   // when the drawing edge reaches x
+      const after = (node, ms) => { if (enter) node.style.animationDelay = at(ms); return node; };
 
       const tick = (x, y, anchor, text) => { const t = el('text', { x, y, 'text-anchor': anchor }, 'rc-tick'); t.textContent = text; svg.append(t); };
       for (const p of [100, 50]) svg.append(el('line', { x1: X0, x2: X1, y1: Y(p), y2: Y(p) }, 'rc-grid'));
@@ -139,14 +140,17 @@ export function createRecap() {
       tick(X1, H - 2, 'end', clock(span));
 
       const defs = el('defs');
-      const clip = el('clipPath', { id: `${id}c` });
-      const wipe = el('rect', { x: X0 - 6, y: 0, width: X1 - X0 + 12, height: H }, 'rc-wipe');
-      clip.append(wipe);
-      defs.append(clip);
       svg.append(defs);
-      const plot = el('g', { 'clip-path': `url(#${id}c)` });
-      svg.append(plot);
-
+      const wiped = mine => {                        // a group that its own drawing edge uncovers
+        const clip = el('clipPath', { id: `${id}${mine ? 'c' : 'r'}` });
+        clip.append(after(el('rect', { x: X0 - 6, y: 0, width: X1 - X0 + 12, height: H }, 'rc-wipe'), LEAD + (mine ? 0 : LATE)));
+        defs.append(clip);
+        const g = el('g', { 'clip-path': `url(#${clip.id})` });
+        svg.append(g);
+        return g;
+      };
+      const others = wiped(false), own = wiped(true), marks = el('g');
+      svg.append(marks);                             // unclipped: what lands may come from outside the plot
       const points = l => {
         const pts = l.rec.pts.map(([t, p]) => `${X(t).toFixed(1)},${Y(p).toFixed(1)}`);
         pts.push(`${X1},${Y(l.last).toFixed(1)}`);     // held to the right edge
@@ -157,57 +161,73 @@ export function createRecap() {
         const fade = el('linearGradient', { id: `${id}f`, x1: 0, y1: Y0, x2: 0, y2: Y1, gradientUnits: 'userSpaceOnUse' });
         fade.append(el('stop', { offset: 0, 'stop-color': mineL.color, 'stop-opacity': 0.34 }), el('stop', { offset: 1, 'stop-color': mineL.color, 'stop-opacity': 0.04 }));
         defs.append(fade);
-        plot.append(el('polygon', { points: `${X(mineL.rec.pts[0][0]).toFixed(1)},${Y1} ${points(mineL)} ${X1},${Y1}`, fill: `url(#${id}f)` }, 'rc-area'));
+        own.append(el('polygon', { points: `${X(mineL.rec.pts[0][0]).toFixed(1)},${Y1} ${points(mineL)} ${X1},${Y1}`, fill: `url(#${id}f)` }, 'rc-area'));
       }
-      if (first) plot.append(after(el('line', { x1: X(first.rec.clear[0]).toFixed(1), x2: X(first.rec.clear[0]).toFixed(1), y1: Y0, y2: Y1 }, 'rc-finish'), wipeAt(X(first.rec.clear[0]))));
-
       // A dark edge under each line keeps two that cross tellable; mine goes on top of everything.
       for (const l of lines) {
-        plot.append(el('polyline', { points: points(l), 'stroke-width': l.mine ? 5.5 : 3.4 }, 'rc-halo'));
-        plot.append(el('polyline', {
+        const to = l.mine ? own : others;
+        to.append(el('polyline', { points: points(l), 'stroke-width': l.mine ? 5.5 : 3.4 }, 'rc-halo'));
+        to.append(el('polyline', {
           points: points(l), stroke: l.color,
           'stroke-width': l.mine ? 3 : 1.4, opacity: l.mine ? 1 : 0.7,
           'stroke-dasharray': l.rec.gone ? '3 3' : null,
         }, 'rc-line'));
       }
+      if (first) {
+        const x = X(first.rec.clear[0]).toFixed(1);
+        marks.append(after(el('line', { x1: x, x2: x, y1: Y0, y2: Y1 }, 'rc-finish'), passing(+x, first.mine)));
+      }
       // Booms: a burst on my line, a small dot on the others'. Clears: a ringed dot at the top.
       for (const l of lines) {
         for (const [t, p] of l.rec.booms) {
-          if (!l.mine) { plot.append(after(el('circle', { cx: X(t).toFixed(1), cy: Y(p).toFixed(1), r: 2.2 }, 'rc-boom rc-quiet rc-pop'), wipeAt(X(t)))); continue; }
+          if (!l.mine) { marks.append(after(el('circle', { cx: X(t).toFixed(1), cy: Y(p).toFixed(1), r: 2.2 }, 'rc-boom rc-quiet rc-pop'), passing(X(t)))); continue; }
           const star = Array.from({ length: 14 }, (_, k) => {
             const r = k % 2 ? 2.6 : 5.6, a = (k / 14) * 2 * Math.PI - Math.PI / 2;
             return `${(X(t) + r * Math.cos(a)).toFixed(1)},${(Y(p) + r * Math.sin(a)).toFixed(1)}`;
           });
-          plot.append(after(el('polygon', { points: star.join(' ') }, 'rc-boom rc-pop'), wipeAt(X(t))));
+          marks.append(after(el('polygon', { points: star.join(' ') }, 'rc-boom rc-pop'), passing(X(t), true)));
         }
-        if (l.rec.clear) plot.append(after(el('circle', { cx: X(l.rec.clear[0]).toFixed(1), cy: Y(100).toFixed(1), r: l === first ? 4.5 : 3 }, 'rc-clear rc-pop'), wipeAt(X(l.rec.clear[0]))));
+        if (l.rec.clear) {
+          const cx = X(l.rec.clear[0]).toFixed(1), cy = Y(100).toFixed(1), r = l === first ? 4.5 : 3, land = passing(+cx, l.mine);
+          if (l === first && enter) marks.append(after(el('circle', { cx, cy, r: 6, opacity: 0 }, 'rc-burst'), land + 150));
+          marks.append(after(el('circle', { cx, cy, r }, `rc-clear ${l === first ? 'rc-land' : 'rc-pop'}`), land));
+        }
       }
 
-      // Badges: sorted by height, pushed apart, with a leader back to the line's end.
+      // Badges: sorted by height, pushed apart, with a leader back to the line's end. Each comes out of its line.
       const ends = [...lines].sort((a, b) => Y(a.last) - Y(b.last));
       const ys = spread(ends.map(l => Y(l.last)), size / 2 + 2, H - size / 2 - 2, size + 3);
-      const badges = after(el('g', {}, 'rc-badges'), LEAD + DRAW - 200);
-      svg.append(badges);
       ends.forEach((l, k) => {
         const cy = ys[k], ey = Y(l.last);
-        badges.append(el('line', { x1: X1, y1: ey.toFixed(1), x2: BX, y2: cy.toFixed(1), stroke: l.color }, 'rc-lead'));
-        if (l.mine) badges.append(el('rect', { x: BX - 1.5, y: (cy - size / 2 - 1.5).toFixed(1), width: size + 3, height: size + 3, rx: size * 0.3 }, 'rc-badge-ring'));
-        badges.append(el('image', { href: flagImage(l.flag, 42), x: BX, y: (cy - size / 2).toFixed(1), width: size, height: size }));
+        const badge = after(el('g', {}, 'rc-badge'), passing(X1, l.mine) - 40);
+        svg.append(badge);
+        badge.append(el('line', { x1: X1, y1: ey.toFixed(1), x2: BX, y2: cy.toFixed(1), stroke: l.color }, 'rc-lead'));
+        if (l.mine) badge.append(el('rect', { x: BX - 1.5, y: (cy - size / 2 - 1.5).toFixed(1), width: size + 3, height: size + 3, rx: size * 0.3 }, 'rc-badge-ring'));
+        badge.append(el('image', { href: flagImage(l.flag, 42), x: BX, y: (cy - size / 2).toFixed(1), width: size, height: size }));
       });
 
-      if (!enter || !wipe.animate) return;
-      const timing = { duration: DRAW, delay: LEAD - since, easing: EASE, fill: 'backwards' };
-      wipe.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], timing);
-      if (!mineL) return;
-      // the bright head: rides my line at the drawing edge, gone once it has arrived
+      if (!enter || !mineL) return;
+      // The bright head: rides my line at the drawing edge, jolts at every boom, gone once it has arrived.
+      const path = [...mineL.rec.pts.map(([t, p]) => [X(t), Y(p)]), [X1, Y(mineL.last)]];
+      const yAt = x => {
+        const k = path.findIndex(p => p[0] >= x);
+        if (k <= 0) return path[k < 0 ? path.length - 1 : 0][1];
+        const [ax, ay] = path[k - 1], [bx, by] = path[k];
+        return ay + (by - ay) * (bx > ax ? (x - ax) / (bx - ax) : 1);
+      };
+      const booms = mineL.rec.booms.map(([t]) => X(t));
+      const xs = [...Array.from({ length: 33 }, (_, k) => X0 - 6 + (k / 32) * (X1 - X0 + 12)), ...booms].sort((a, b) => a - b);
+      const travel = DRAW / (DRAW + 200);
+      const frame = (x, offset, scale = 1) => `${(offset * 100).toFixed(2)}%{opacity:1;transform:translate(${x.toFixed(1)}px,${yAt(x).toFixed(1)}px) scale(${scale})}`;
+      const style = el('style');                  // a path per chart, so keyframes of its own
+      style.textContent = `@keyframes ${id}h{${xs.map(x => { const X2 = Math.min(X1, Math.max(X0, x)); return frame(X2, travel * (passing(x, true) - LEAD) / DRAW); }).join('')}${frame(X1, 1, 0)}}`;
       const head = el('g', { opacity: 0 }, 'rc-head');        // opacity 0 is its rest, so it leaves nothing behind
-      head.append(el('circle', { r: 8, fill: mineL.color, opacity: 0.4 }), el('circle', { r: 3.4 }, 'rc-head-core'));
-      svg.append(head);
-      const at = (x, y) => ({ offset: Math.min(1, (x - X0 + 6) / (X1 - X0 + 12)), transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)` });
-      const path = mineL.rec.pts.map(([t, p]) => at(X(t), Y(p))), end = at(X1, Y(mineL.last));
-      head.setAttribute('transform', `translate(${X1} ${Y(mineL.last).toFixed(1)})`);   // where it waits once the ride is over
-      head.animate([{ ...path[0], offset: 0 }, ...path, end, { ...end, offset: 1 }], timing);
-      head.animate([{ opacity: 1 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }], { duration: DRAW + 200, delay: LEAD - since });
+      head.style.animation = `${id}h ${DRAW + 200}ms linear ${at(LEAD)} backwards`;
+      const jolt = el('g', {}, 'rc-jolt');
+      jolt.style.animation = booms.slice(-8).map(x => `rc-jolt 220ms linear ${at(passing(x, true))}`).join();
+      jolt.append(el('circle', { r: 8, fill: mineL.color, opacity: 0.4 }), el('circle', { r: 3.4 }, 'rc-head-core'));
+      head.append(jolt);
+      svg.append(style, head);
     }
 
     watch?.disconnect();
@@ -260,8 +280,11 @@ function drawCoach(board, field, i, explain) {
 
   const svg = el('svg', { viewBox: `0 0 ${cols * c} ${rows * c}`, width: cols * c, height: rows * c, class: r === 2 ? 'rc-board' : 'rc-board rc-wide', 'aria-hidden': 'true' });
   const marks = [];                                         // drawn last, over every tile
-  // the proof builds up: the numbers ring, then the mine shows, then the safe tile lights
-  const step = (node, ms) => { node.style.animationDelay = `${ms}ms`; marks.push(node); };
+  // the proof is laid tile by tile: each number knocks as it is ringed, then the mine drops, then the safe tile lights.
+  // --rc-at (recap.css) is when the coach's turn comes.
+  const later = (node, ms) => { node.style.animationDelay = `calc(var(--rc-at, 0ms) + ${ms}ms)`; return node; };
+  const step = (node, ms) => marks.push(later(node, ms));
+  const hop = (tile, ms) => { tile.classList.add('rc-hop'); later(tile, ms); };
   let rung = 0;
   for (let v = 0; v < rows; v++) for (let u = 0; u < cols; u++) {
     const t = (y0 + v) * w + x0 + u, x = u * c + 1, y = v * c + 1, s = c - 2, cx = x + s / 2, cy = y + s / 2;
@@ -285,22 +308,29 @@ function drawCoach(board, field, i, explain) {
       }
     }
     if (mine) {
-      const bomb = el('g', {}, 'rc-mark');
+      const bomb = el('g', {}, 'rc-drop');
       for (const [dx, dy] of [[1, 0], [0, 1], [.7, .7], [.7, -.7]]) { // horns first, so the ball sits on them
         bomb.append(el('line', { x1: cx - dx * s * 0.4, y1: cy - dy * s * 0.4, x2: cx + dx * s * 0.4, y2: cy + dy * s * 0.4 }, 'rc-spike'));
       }
       bomb.append(el('circle', { cx, cy, r: s * 0.28 }, 'rc-mine'));
       bomb.append(el('circle', { cx: cx - s * 0.09, cy: cy - s * 0.09, r: s * 0.07 }, 'rc-glint'));
       bomb.append(el('rect', { x, y, width: s, height: s, rx: 3 }, 'rc-wreck'));
-      step(bomb, 560);
+      step(bomb, 520);
     } else if (down && nums && nums[t] > 0) {
       const text = el('text', { x: cx, y: cy }, `rc-num rc-n${nums[t]}`);
       text.textContent = String(nums[t]);
       tile.append(text);
     }
-    if (cells.has(t) && down) step(el('circle', { cx, cy, r: s * 0.47 }, 'rc-mark rc-ring'), 260 + Math.min(rung++, 5) * 40);
+    if (cells.has(t) && down) {
+      const ms = Math.min(rung++, 4) * 110;
+      hop(tile, ms);
+      step(el('circle', { cx, cy, r: s * 0.47 }, 'rc-mark rc-ring'), ms);
+    }
     if (tiles.has(t) && !down) tile.append(el('rect', { x: x + 3, y: y + 3, width: s - 6, height: s - 6, rx: 2 }, 'rc-dash'));
-    if (safe) step(el('rect', { x, y, width: s, height: s, rx: 3 }, 'rc-mark rc-safe'), 860);
+    if (safe) {
+      hop(tile, 760);
+      step(el('rect', { x, y, width: s, height: s, rx: 3 }, 'rc-mark rc-safe'), 760);
+    }
   }
   svg.append(...marks);
   return svg;

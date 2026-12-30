@@ -13,11 +13,12 @@
   height: auto;
   border-radius: var(--r-1);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--rp-accent, var(--stroke)) 65%, transparent), 0 6px 18px rgb(0 0 0 / .45);
-  animation: replay-in var(--dur-2) var(--ease-out) backwards;
 }
-@keyframes replay-in {
-  from { opacity: 0; }
-}
+/* its turn in the story, after the chart and the coach: the board knocks once and the run starts (js/replay.js
+   waits for this animation). Without a coach the turn comes sooner. */
+#resReplay canvas { animation: replay-go var(--dur-2) linear 1750ms; }
+#resExtra:has(#resCoach:empty) #resReplay canvas { animation-delay: 1200ms; }
+@keyframes replay-go { 40% { transform: translateY(2px) scale(1.015); } }
 @media (prefers-reduced-motion: reduce) {
-  .replay canvas { animation: none; }
+  #resReplay canvas { animation: none; }
 }

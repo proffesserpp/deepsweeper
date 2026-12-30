@@ -11,7 +11,7 @@ const LIMITS = {
   open: 0.09, flag: 0.2, unflag: 0.2, nope: 0.3, boom: 1.4, rise: 0.9, tick: 0.2, go: 0.6,
   lead: 0.6, close: 0.6, clear: 1.0, win: 1.6, lose: 1.0, click: 0.1, join: 0.5,
   dive: 2.0, say: 0.12, best: 0.8, matchpoint: 0.6, award: 0.4, back: 0.5,
-  handover: 0.7, ghost: 1.0, glide: 0.55, pulse: 0.4,
+  handover: 0.7, ghost: 1.0, glide: 0.55, pulse: 0.4, podium: 1.8,
 };
 const NAMES = Object.keys(LIMITS);
 const failures = [];
@@ -116,6 +116,14 @@ const data = await page.evaluate(async (names) => {
   };
   out.zcTile = await zcSize(1 / 30);
   out.zcWave = await zcSize(1);
+  // open's knock: the stone lands about 90 ms after the start, when the bubble has gone quiet
+  {
+    window.__len = 8820; window.__now = 0;
+    const a = window.__createAudio(); a.unlock(); a.play('open', 1, 0);
+    const d = (await window.__last.startRendering()).getChannelData(0);
+    const en = (t0, t1) => { let q = 0; for (let i = Math.round(t0 * 44100); i < Math.round(t1 * 44100); i++) q += d[i] * d[i]; return q; };
+    out.knockRatio = en(0.08, 0.11) / Math.max(en(0.05, 0.08), 1e-12);
+  }
   // hover: 40 ms long, 26 dB under click, and at most 12 a second (30 offered in one second)
   out.hover = await window.__render(1, a => a.play('hover', 1));
   out.clicks = [];
@@ -420,6 +428,7 @@ check(errors.length === 0, `no console or page errors (${errors.length}${errors.
 console.log('\n-- flow, scene and bed --');
 check(data.zcHigh > data.zcLow * 1.5, `flow 1 is a higher pitch than flow 0 (zero crossings ${data.zcHigh} vs ${data.zcLow})`);
 check(data.zcWave > data.zcTile, `a 30-tile wave is a higher pitch than one tile (zero crossings ${data.zcWave} vs ${data.zcTile})`);
+check(data.knockRatio > 10, `open's knock lands 80 to 110 ms after the start, over the bubble's gap (energy ratio ${data.knockRatio.toExponential(1)})`);
 check(data.popsUp.every(Boolean), `boom: each pop from 0.4 s on lifts the level above the sound just before it (${data.popsUp})`);
 check(data.hover.made === 1 && data.hover.start + data.hover.len <= 0.04 && data.hover.tail < 0.001, `hover ends within 40 ms (audible ${(data.hover.start + data.hover.len).toFixed(3)} s)`);
 const clickPeak = data.clicks.reduce((x, s) => x + s.peak, 0) / data.clicks.length; // click's peak is noise: average five

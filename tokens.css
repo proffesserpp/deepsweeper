@@ -38,8 +38,13 @@
   --lift-1: var(--lit), 2px 4px 10px rgb(var(--dark) / .5);
   --lift-2: var(--lit), 8px 22px 48px rgb(var(--dark) / .7);
   --dur-1: 120ms; --dur-2: 240ms; --dur-3: 480ms; --stagger: 40ms;
+  --gone: 100ms; /* the old screen has left by then: what comes in its place waits this long */
   --ease-out: cubic-bezier(.16, 1, .3, 1); --ease-spring: cubic-bezier(.34, 1.4, .64, 1); --ease-sink: cubic-bezier(.5, 0, .9, .4);
   --grain: url(data:image/webp;base64,UklGRm4EAABXRUJQVlA4WAoAAAAgAAAAnwAAnwAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDgggAIAAJASAJ0BKqAAoAA/AXqyVCstr6QldLt58CAJaWx7mGSFfGOGiNsOBEso1F68MysfM364Pe5vfPdDdfc2pRa3SyLDUGE5402bNdx/MeP2lGgj7+8PvTJW9j3WX9RDyT3KOOw0Vk+hnnyY4RJokHIqDcIyaRQ1FcSCvzdBupKIFABpXGkNavupXVpogCk9+SJwB29lJjHLdrfiJBf8gAAAjFXANPJZAVJDe03oMFrfAGdx2wNnjVzseLqe9cL0gxSwwvBs+FCOOMkI+H/lYMooAJl3P5uRayRt3pIqhI94R0yB44iHyO/qTLtSos6uTqJ6DPIxNtMFBihVYvJKkjYaLJbTx4Di+m6z2mwV/LXihVT6r8NAUS7sdjBXztaL9YKhHH5csCGz6E7Pg3zOf+iDDSeJ7u1oMggZkJzbm4mFA+JeUt6BG/jbXdzr84Vd7lMowqYomvJcSyVuDCs+kbdAEdCto1m6ZFK8+GCO59MDCNdXXxBml50S3XsgRWAP9zRT1O4b83L75AFUKq4EvmZAxW2Rx9bKDrxrpRxHjlrmyA04lS13mKK/Ueh6aHiXbismSqAw3KqtndYXWiP8LH3UJOlBY5maN8JCcL6gBZsDM4+GeGn0t8DB7puSXiIOaQ2jaTg9QptBs5NoOkhShkKsusJ1x0L+/3SUcnSOeMEiObPjVOcgjFe1ReGxgjhCxzPMH08ntW3Wl+puTwSysp4B8DhGsVFtHBjh55g/qTiQpFtRxczntWUO/ILkBplEgVra56xjKtwypF9BTaqYZiMAC7W5UBZn0ziJjEVhe3aKMjm3fVIK94YlEfZCc69bK+yI6QGY5rFCNSq6kDBQHmQAAAA=);
+}
+/* a real spring: 5 % over, then it lies still. In a custom property a second declaration wins even where linear() is unknown, so the fallback above needs @supports */
+@supports (transition-timing-function: linear(0, 1)) {
+  :root { --ease-spring: linear(0, .035 3%, .122 6%, .282 10%, .456 14%, .62 18%, .76 22%, .87 26%, .95 30%, 1.004 34%, 1.036 38%, 1.051 42%, 1.054 46%, 1.049 51%, 1.036 57%, 1.02 64%, 1.007 72%, .999 82%, 1); }
 }
 /* Each depth has its own light. setDepth() in js/main.js puts data-depth on <html>; the water (js/render.js, DEEP) and these change together.
    accent: the depth's name, the push of light. edge: the lit edge of everything cut from stone. water: what the race panel floats in. s, l: the stone and the low stone */

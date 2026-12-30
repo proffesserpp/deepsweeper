@@ -23,10 +23,13 @@ const SOUNDS = {
     T('sine', f * 0.7, f * 1.25, t, 0.07, 0.16 + 0.12 * p);
     T('triangle', f * 0.5, f * 0.5, t, 0.06, 0.08 * p);
     T('sine', f * 2, f * 2.5, t, 0.03, 0.02 + 0.05 * p);
+    // the stone lands on the bottom about 90 ms after the start: a tiny low knock, in the depth's colour
+    T('sine', 140, 96, t + 0.08, 0.02, 0.05, 0.004);
+    H('lowpass', 260, 140, t + 0.08, 0.02, 0.02, 0.7);
   },
   flag(T, H, p, t) { // crisp little tick
-    T('triangle', 1320, 1320, t, 0.05, 0.2);
-    T('sine', 1980, 1980, t + 0.012, 0.05, 0.08);
+    T('triangle', 1320, 1320, t + 0.05, 0.05, 0.2); // the pole hits about 60 ms in
+    T('sine', 1980, 1980, t + 0.062, 0.05, 0.08);
   },
   unflag(T, H, p, t) { // the tick turned around
     T('triangle', 1500, 760, t, 0.08, 0.2);
@@ -51,10 +54,11 @@ const SOUNDS = {
     T('sine', 220, 540, t, 0.8, 0.2, 0.3);
     T('triangle', 330, 810, t, 0.8, 0.07, 0.3);
   },
-  dive(T, H, p, t) { // going down: a slow falling sweep and a rumble, the water closing over you
-    T('sine', 420, 80, t, 1.8, 0.2, 0.25);
-    T('triangle', 210, 40, t, 1.8, 0.1, 0.25);
-    H('lowpass', 900, 120, t, 1.8, 0.12, 0.7);
+  dive(T, H, p, t) { // going down: a rush of water that falls away from you, then the water catches and brakes
+    T('triangle', 66, 66, t, 1.7, 0.105, 0.3); // the pressure hum, steady, no siren
+    H('bandpass', 2000, 260, t, 0.9, 0.63, 1, 0.3); // the rush: the noise falls and swells
+    H('lowpass', 700, 90, t + 0.9, 0.7, 0.53, 0.7, 0.01); // the brake
+    T('sine', 120, 55, t + 0.9, 0.7, 0.25, 0.01);
   },
   say(T, H, p, t) { // small pop, a reaction
     T('sine', 620, 1240, t, 0.09, 0.18, 0.004);
@@ -64,16 +68,25 @@ const SOUNDS = {
     [784, 988, 1175].forEach((f, i) => T('triangle', f, f, t + i * 0.07, i < 2 ? 0.12 : 0.35, 0.16));
     T('sine', 1568, 1568, t + 0.21, 0.4, 0.06);
   },
-  tick(T, H, p, t) { // countdown
-    T('sine', 880, 880, t, 0.06, 0.28);
-    T('sine', 1760, 1760, t, 0.02, 0.05);
+  tick(T, H, p, t) { // countdown: lands with the digit, so the attack is as short as a click allows
+    T('sine', 880, 880, t, 0.06, 0.28, 0.002);
+    T('sine', 1760, 1760, t, 0.02, 0.05, 0.002);
   },
-  pulse(T, H, p, t) { // countdown ring: a low soft bell under 'tick', so the tick still reads
-    T('sine', 330, 300, t, 0.3, 0.12, 0.01);
+  pulse(T, H, p, t) { // countdown ring: a low soft stone thud under 'tick', so the tick still reads
+    T('sine', 96, 58, t, 0.2, 0.14, 0.002);
+    H('lowpass', 260, 110, t, 0.12, 0.05, 0.7, 0.002);
   },
   glide(T, H, p, t) { // a screen change: water passing, very soft
     H('bandpass', 350, 900, t, 0.5, 0.07, 1.2);
     T('sine', 260, 180, t, 0.5, 0.04, 0.1);
+  },
+  podium(T, H, p, t) { // three soft stone thuds: third, second, then the winner's column lands, heaviest and lowest; a short warm bloom
+    [[0.46, 150, 0.12], [0.66, 130, 0.14], [0.98, 80, 0.22]].forEach(([d, f, g]) => {
+      T('sine', f, f * 0.75, t + d, 0.22, g, 0.002);
+      H('lowpass', 320, 140, t + d, 0.1, g * 0.4, 0.7, 0.002);
+    });
+    T('triangle', 262, 262, t + 1.1, 0.6, 0.06, 0.08);
+    T('sine', 330, 330, t + 1.1, 0.6, 0.04, 0.08);
   },
   go(T, H, p, t) {
     T('triangle', 523, 523, t, 0.3, 0.22);
@@ -359,14 +372,14 @@ export function createAudio() {
         if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1 * pf, t + d);
         voice(o, t, d, [env(ctx.createGain(), t, d, g, a)]);
       };
-      const H = (type, f0, f1, t, dur, g, q) => {
+      const H = (type, f0, f1, t, dur, g, q, a) => {
         const s = ctx.createBufferSource(), flt = ctx.createBiquadFilter();
         s.buffer = noise;
         flt.type = type;
         flt.Q.value = q;
         flt.frequency.setValueAtTime(f0, t);
         if (f1 !== f0) flt.frequency.exponentialRampToValueAtTime(f1, t + dur);
-        voice(s, t, dur, [flt, env(ctx.createGain(), t, dur, g)]);
+        voice(s, t, dur, [flt, env(ctx.createGain(), t, dur, g, a)]);
       };
       SOUNDS[name](T, H, p, ctx.currentTime + 0.01, fl);
       if (sighting) {

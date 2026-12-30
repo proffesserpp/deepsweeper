@@ -97,8 +97,13 @@ function cell(reduce, o = {}) {
   t.append(el('span', 'story-lid'));
   if (o.n) t.append(el('b', `story-num story-n${o.n}`, String(o.n)));
   if (o.mine) t.append(mine());
-  if (o.burst && !reduce) t.append(el('i', 'story-burst'));
+  if (o.burst && !reduce) {
+    const burst = el('i', 'story-burst');
+    burst.style.setProperty('--d', `${o.burst}ms`); // goes off as the board does, not as the lid opens
+    t.append(burst);
+  }
   if (o.wave !== undefined) {
+    t.style.setProperty('--wv', `${o.wave}ms`);
     const wave = el('i', 'story-wave');
     wave.style.setProperty('--d', `${o.wave}ms`);
     t.append(wave);
@@ -111,7 +116,10 @@ function cell(reduce, o = {}) {
   }
   if (o.flag) {
     const f = flag();
-    if (!reduce) f.classList.add('story-plant');
+    if (!reduce) {
+      f.classList.add('story-plant');
+      t.classList.add('story-flagged');
+    }
     f.style.setProperty('--d', `${o.fd ?? 0}ms`);
     t.append(f);
   }
@@ -156,32 +164,40 @@ function art(kind, reduce) {
       if (i === 0) return cell(reduce, { flag: true, fd: 1000, press: 350 });
       if (i === 4) return cell(reduce, { open: true, n: n[i], done: true });
       const d = 1700 + ring.indexOf(i) * 100;
-      return cell(reduce, { reveal: true, n: n[i], d, wave: d });
+      return cell(reduce, { reveal: true, n: n[i], d, wave: d + 230 }); // the green follows the stone down
     });
     w.append(board(3, cells, 'story-flagging'));
   } else if (kind === 'hit') {
     // a board blows apart at the mine, and a different one rises
     const mA = [7, 12, 16];
     const nA = numbers(5, 4, mA);
-    const brk = (i) => ({ dx: (((i * 37) % 9) - 4) * 0.5, dy: -(((i * 17) % 5) + 1) * 0.4, rot: ((i * 53) % 41) - 20 });
+    // everything goes outwards from the mine (tile 7), the far ones later and less
+    const dist = (i) => Math.hypot((i % 5) - 2, Math.floor(i / 5) - 1);
+    const brk = (i) => {
+      const r = dist(i) || 1;
+      const push = 1.6 / (1 + r * 0.5) / r;
+      return { dx: ((i % 5) - 2) * push, dy: (Math.floor(i / 5) - 1) * push, rot: (i % 5 < 2 ? -1 : 1) * (60 / (1 + r)) };
+    };
     const cellsA = Array.from({ length: 20 }, (_, i) => {
       const hit = i === 7;
       return cell(reduce, {
         open: !mA.includes(i) && !hit,
-        n: nA[i],
+        n: hit ? 0 : nA[i], // no digit under the mine
         reveal: hit,
         mine: hit,
-        burst: hit,
+        burst: hit ? 1080 : 0,
         d: 500,
         brk: brk(i),
-        bd: 1100 + i * 12,
+        bd: Math.round(1100 + dist(i) * 70),
       });
     });
     const mB = [3, 9, 13, 18];
     const nB = numbers(5, 4, mB);
     const patch = openPatch(5, 4, mB);
     const cellsB = Array.from({ length: 20 }, (_, i) => cell(reduce, { open: patch.has(i), n: nB[i] }));
-    w.append(board(5, cellsA, 'story-hit-old'), board(5, cellsB, 'story-hit-new story-board-rise', 2200));
+    const fresh = board(5, cellsB, 'story-hit-new');
+    cellsB.forEach((c, i) => c.style.setProperty('--w', String(dist(i)))); // the new board surfaces from the same spot
+    w.append(board(5, cellsA, 'story-hit-old'), fresh);
   } else {
     // three boards filling green at their own speed; the first one full gets the flag and one of three wins
     const won = 16 * 90 + 240;
@@ -230,8 +246,8 @@ export function playStory(container, onDone) {
   const top = el('div', 'story-top', bars, skip);
 
   const stage = el('div', 'story-stage');
-  const scenes = SCENES.map((s) => {
-    const sec = el('section', 'story-scene', art(s.art, reduce));
+  const scenes = SCENES.map(() => {
+    const sec = el('section', 'story-scene');
     stage.append(sec);
     return sec;
   });
@@ -263,6 +279,8 @@ export function playStory(container, onDone) {
   function show(i) {
     idx = i;
     t = 0;
+    // Built anew each time, so a scene always starts clean, also when skipped back to while it is still leaving.
+    scenes[i].replaceChildren(art(SCENES[i].art, reduce));
     scenes.forEach((s, k) => s.classList.toggle('is-active', k === i));
     fills.forEach((f, k) => {
       f.style.transform = `scaleX(${k < i || (reduce && k === i) ? 1 : 0})`;
@@ -356,7 +374,8 @@ export function playStory(container, onDone) {
     document.removeEventListener('keydown', key, true);
     window.removeEventListener('pointerup', up);
     window.removeEventListener('pointercancel', up);
-    root.remove();
+    root.inert = true;
+    setTimeout(() => root.remove(), 120);           // it leaves first (style.css, #story)
     if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
   }
 

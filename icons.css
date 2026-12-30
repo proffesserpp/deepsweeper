@@ -1,0 +1,43 @@
+/* Small motion inside the line icons and the flags. Where they stand and how big they are: style.css. */
+/* Hover only where a mouse can hover. Nothing loops except the mic while it is on. */
+
+@keyframes ic-ripple { 40% { scale: 1.18; } }
+@keyframes ic-breathe { 50% { scale: 1.07; } }
+@keyframes ic-nod { 35% { rotate: -10deg; } 70% { rotate: 5deg; } }
+@keyframes ic-zoom { from { scale: .6; rotate: -25deg; } }
+@keyframes ic-give { from { scale: .78; } }
+@keyframes ic-plant { from { rotate: -22deg; } 45% { rotate: 8deg; } }
+@keyframes ic-flutter { 30% { rotate: -12deg; } 60% { rotate: 7deg; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* sound: the inner wave goes first, the outer one follows */
+  .sound .on + .on { transition-delay: 70ms; animation-delay: 70ms; }
+  @media (hover: hover) { .sound[aria-pressed="true"]:hover .on { animation: ic-ripple var(--dur-2) var(--ease-out) backwards; } }
+
+  /* mic: breathes while it is on, a tap or a hover answers small */
+  .voice svg { transition: scale var(--dur-1) var(--ease-out); }
+  .voice.live svg { animation: ic-breathe 2s ease-in-out infinite; }
+  @media (hover: hover) { .voice:hover svg { scale: 1.08; } }
+
+  /* chat: the bubble nods when a phrase comes in (from anybody) and leans on hover */
+  body:has([data-who] > .say) .react svg { transform-origin: 50% 90%; animation: ic-nod 320ms var(--ease-spring) backwards; }
+  .react svg { transition: rotate var(--dur-1) var(--ease-spring); }
+  @media (hover: hover) { .react:hover svg { rotate: -8deg; } }
+
+  /* leave: the arrow steps out of the door */
+  .leave svg { transition: translate var(--dur-1) var(--ease-out); }
+  @media (hover: hover) { .leave:hover svg { translate: 3px 0; } }
+  .leave:focus-visible svg { translate: 3px 0; }
+
+  /* zoom: the glass grows when zoom is on, and swells on hover */
+  #bZoom svg { transition: scale var(--dur-1) var(--ease-spring); }
+  #bZoom[aria-pressed="true"] svg { animation: ic-zoom var(--dur-2) var(--ease-spring) backwards; }
+  @media (hover: hover) { #bZoom:hover svg { scale: 1.12; } }
+
+  /* mode: the open tile gives when it is chosen, the flag is planted from its foot */
+  #mOpen[aria-pressed="true"] svg { animation: ic-give var(--dur-2) var(--ease-spring) backwards; }
+  #mFlag[aria-pressed="true"] svg { transform-box: fill-box; transform-origin: 0 100%; animation: ic-plant 320ms var(--ease-spring) backwards; }
+
+  /* picker: the chosen flag flutters once, under the hand only, not each time the menu opens */
+  #flagList input:checked:focus + img { animation: ic-flutter 320ms var(--ease-spring) backwards; }
+}

@@ -35,18 +35,21 @@ const text = (sel, value) => { const e = $(sel); if (e.textContent !== String(va
 // restart a CSS animation
 const replay = (e, cls) => { e.classList.remove(cls); void e.offsetWidth; e.classList.add(cls); };
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const EASE_OUT = 'cubic-bezier(.16, 1, .3, 1)';
+const EASE_OUT = 'cubic-bezier(.16, 1, .3, 1)', SINK = 'cubic-bezier(.5, 0, .9, .4)';
+const css = getComputedStyle(document.documentElement), SPRING = css.getPropertyValue('--ease-spring');
+// ms, the same as in style.css: until an old screen has left, from the start of a beat to its landing, until the winner's column hits the ground
+const GONE = 100, BEAT = 130, HIT = 980;
 
-// A result counts up from 0 once; frame() moves it on. words(n) is what stands there.
+// A result counts up from 0 once, after `wait`; frame() moves it on. words(n) is what stands there.
 const rolls = new Map();
-function roll(e, to, words, ms) {
+function roll(e, to, words, ms, wait = 0) {
   rolls.delete(e);
-  if (to && !calm.matches && !document.hidden) rolls.set(e, { to, words, ms, at: performance.now() });
+  if (to && !calm.matches && !document.hidden) rolls.set(e, { to, words, ms, at: performance.now() + wait });
   e.textContent = words(rolls.has(e) ? 0 : to);
 }
 function runRolls() {
   for (const [e, r] of rolls) {
-    const k = Math.min(1, (performance.now() - r.at) / r.ms), line = r.words(Math.round(r.to * (1 - (1 - k) ** 3)));
+    const k = clamp((performance.now() - r.at) / r.ms, 0, 1), line = r.words(Math.round(r.to * (1 - (1 - k) ** 3)));
     if (e.textContent !== line) e.textContent = line;
     if (k === 1 || !e.isConnected) rolls.delete(e);
   }
@@ -81,16 +84,39 @@ function flip(list, change, race = false) {
     for (const a of e.getAnimations()) if (a.id === 'flip') a.cancel();
     const to = e.getBoundingClientRect(), x = was.left - to.left, y = was.top - to.top, up = race && (y > 1 || x > 1);
     if (Math.abs(x) + Math.abs(y) < 1) continue;
-    e.animate({ transform: [`translate(${x}px, ${y}px)`, 'none'], zIndex: [+up, +up] }, { id: 'flip', duration: 480, easing: EASE_OUT });
-    if (up) e.animate({ scale: [1, 1.06, 1] }, { duration: 480, easing: 'ease-out' }); // who overtakes comes up over the others
+    // who overtakes comes up over the others and drops into the gap, who is passed gives way a little later
+    e.animate({ transform: [`translate(${x}px, ${y}px)`, 'none'], zIndex: [+up, +up] }, { id: 'flip', duration: 480, delay: race && !up ? 50 : 0, fill: 'backwards', easing: up ? SPRING : EASE_OUT });
+    if (race) e.animate({ scale: [1, up ? 1.08 : .97, 1] }, { duration: up ? 420 : 300, easing: 'ease-in-out' });
   }
 }
 
-// What is taken out of a list drifts off first, faster than it came. What only hides does the same in style.css.
-function part(e) {
+// What is taken away leaves first, faster than it came. What only hides does the same in style.css.
+function part(e, how = { opacity: [1, 1, 0], translate: '-64px 0', easing: SINK }, ms = 140) {
   e.inert = true;
   if (calm.matches || document.hidden) return e.remove();
-  e.animate({ opacity: 0, translate: '-20px 0' }, 160).onfinish = () => e.remove();
+  e.animate(how, ms).onfinish = () => e.remove();
+}
+
+// A small jump in answer to a tap, a row of them one after the other.
+const hop = (list, high = 8) => { if (!calm.matches) [...list].forEach((e, i) => e.animate({ translate: ['0 0', `0 ${-high}px`, '0 0'] }, { duration: 300, delay: i * 40, easing: 'ease-in-out' })); };
+
+// A flag is one thing: it flies from where it stood (a rect) to where it stands now, and the one there shows when it lands.
+// high: so many px above its place it stops and drops. Infinity: it is thrown off the top of the screen and comes down with whatever carries it there.
+function fly(from, to, high = 12) {
+  fly.img?.remove();
+  if (!from?.width || !to || calm.matches || document.hidden) return;
+  let x = 0, y = 0; // where it will rest: offsets know nothing of the entrance that is moving it right now
+  for (let e = to; e; e = e.offsetParent) { x += e.offsetLeft - (e === to ? 0 : e.scrollLeft); y += e.offsetTop - (e === to ? 0 : e.scrollTop); }
+  const w = to.offsetWidth, h = to.offsetHeight, f = fly.img = to.cloneNode(), start = `translate(${from.left + from.width / 2 - x - w / 2}px, ${from.bottom - y - h}px) scale(${from.width / w})`;
+  f.removeAttribute('id');
+  f.className = 'fly';
+  Object.assign(f.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+  document.body.append(f);
+  const up = high === Infinity;
+  f.animate(up ? [{ transform: start, easing: 'cubic-bezier(.2, .6, .5, 1)' }, { transform: `translateY(${-y - h}px)` }] : [
+    { transform: start, easing: 'cubic-bezier(.4, 0, .3, 1)' }, { offset: 0.54, transform: `translateY(${-high}px) scale(1.14) rotate(-5deg)`, easing: SINK },
+    { offset: 0.74, transform: 'none' }, { offset: 0.82, transform: 'scale(1.1, .88)', easing: 'ease-out' }, { transform: 'none' }], up ? 380 : 480).onfinish = () => f.remove();
+  if (!up) to.animate({ opacity: [0, 0] }, 480);
 }
 
 const audio = createAudio();
@@ -140,10 +166,9 @@ function measure() {
   const ins = { top: 0, right: 0, bottom: 0, left: 0 };
   for (const e of $$('[data-inset]')) {
     if (e.closest('[hidden]') || !e.getClientRects().length) continue; // a screen on its way out no longer counts
-    const css = getComputedStyle(e), edge = css.getPropertyValue('--edge').trim();
+    const css = getComputedStyle(e), edge = css.getPropertyValue('--edge').trim(), fixed = e.classList.contains('screen');
     // offset* ignores the entrance animations' transforms
-    const fixed = e.classList.contains('screen');
-    const r = fixed ? { left: e.offsetLeft, top: e.offsetTop, right: e.offsetLeft + e.offsetWidth, bottom: e.offsetTop + e.offsetHeight } : e.getBoundingClientRect();
+    const r = { left: e.offsetLeft, top: e.offsetTop, right: e.offsetLeft + e.offsetWidth, bottom: e.offsetTop + e.offsetHeight };
     const covered = { top: r.bottom, left: r.right, right: innerWidth - r.left, bottom: innerHeight - r.top }[edge];
     // --bleed: the outer part of a panel, where it is only water over the board
     if (covered !== undefined) ins[edge] = Math.max(ins[edge], covered - (fixed && edge === 'left' ? parseFloat(css.paddingRight) - 24 : 0));
@@ -173,6 +198,10 @@ const LEVEL = { podium: 0, menu: 1, lobby: 2, race: 3 }; // how deep a screen li
 function setScreen(name) {
   const from = document.body.dataset.screen;
   if (from === name) return;
+  // the flag that goes along: mine to the lobby, the champion's to the podium
+  const mine = (list) => [...$$(list)].find((e) => e.dataset.who === myId())?.querySelector(':scope > img'), champ = $('#steps .p1');
+  const flag = (name === 'lobby' ? (from === 'menu' ? $('#flagList input:checked + img') : from === 'podium' && mine('#steps li')) : name === 'podium' && view.race?.winner === champ.dataset.who && $('#resFlag')) || null;
+  const stood = flag?.getBoundingClientRect();
   document.body.dataset.screen = name;
   document.body.style.setProperty('--dir', LEVEL[name] < LEVEL[from] ? -1 : 1);
   if (name !== 'menu') $('.mast h1').classList.remove('first');
@@ -181,6 +210,8 @@ function setScreen(name) {
   stopReplays();
   const id = name === 'race' ? 'hud' : name;
   for (const s of $$('.screen')) s.hidden = s.id !== id;
+  fly(stood, name === 'lobby' ? mine('#roster li') : champ?.querySelector('img'), name === 'podium' ? Infinity : 12);
+  if (!calm.matches) flag?.animate({ opacity: [0, 0] }, 200); // it is on its way already
   document.activeElement?.blur();
   canvas.tabIndex = name === 'race' ? 0 : -1;
   input?.setEnabled(name === 'race');
@@ -199,6 +230,7 @@ function show(v) {
   const prev = menuView, changed = v !== prev;
   const back = v === 'home' && prev && (changed || document.body.dataset.screen !== 'menu');
   menuView = v;
+  if (prev && changed) document.body.style.setProperty('--dir', v === 'home' ? -.3 : 1); // deeper into the menu, and back: a short way, name and flags stand right above
   if (v === 'home') paintDaily();
   const away = [...$$('[data-v]')].filter((e) => !e.dataset.v.split(' ').includes(v));
   // what leaves does so from where it stands, out of the way of what comes
@@ -258,6 +290,7 @@ function buildPicker() {
       myFlag = f.id;
       save('sweep-flag', f.id);
       $('#flagName').textContent = f.name;
+      hop([radio.nextElementSibling], 12);
       audio.play('click');
     });
     label.append(radio, badge(f.id));
@@ -493,6 +526,7 @@ function updateMine() {
   const bar = $('#mine-progress i'), done = L.ms ? 1 : progress(L.board, L.field.open);
   bar.style.transform = `translateX(${(done - 1) * 100}%)`;
   if (done > L.done) replay(bar, 'push');
+  bar.parentElement.classList.toggle('hot', done >= 0.9 && done < 1);
   L.done = done;
   if (online() && !L.boomAt) {
     Object.assign(keep, { seed: L.seed, k: L.k, flags: [...L.field.flags.keys()].filter((i) => L.field.flags[i]) });
@@ -505,28 +539,48 @@ const report = () => ({
   n: L?.field ? L.n : 0, k: L?.k ?? 1, open: L?.field ? packOpen(L.field.open) : '', ms: L?.ms ?? 0,
 });
 
+const wide = (e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().width; }; // the letters, not the box
 function big(message, cls = '', ms = 0, sub = '') {
   const b = $('#big');
+  // a beat of the countdown is knocked away by the next one: it keeps its look and its place until it is hit
+  const old = b.hidden || !b.classList.contains('count') || calm.matches ? [] : [...b.children].filter((e) => !e.inert && (e.tagName === 'SPAN' || !sub)).map((e) => {
+    const { font, color, letterSpacing } = getComputedStyle(e);
+    return [e, e.getBoundingClientRect(), { font, color, letterSpacing }, wide(e)];
+  });
   clearTimeout(big.t);
   b.hidden = !message;
-  if (!message) return; // the old word stands there while it fades
-  b.replaceChildren(el('span', '', message), ...(sub ? [el('small', '', sub)] : []));
+  if (!message) return; // the old word stands there while it leaves
+  const word = el('span', '', message);
+  b.replaceChildren(word, ...(sub ? [el('small', '', sub)] : []));
   b.className = cls;
+  const at = b.getBoundingClientRect(), far = (cls === 'go' ? 1.5 : 1.15) * parseFloat(getComputedStyle(word).fontSize), reach = wide(word); // far: where @keyframes strike and slam start
   replay(b, 'in');
+  for (const [e, r, look, width] of old) {
+    Object.assign(e.style, look, { left: `${r.left - at.left}px`, top: `${r.top - at.top}px`, width: `${r.width}px` });
+    e.className = 'out';
+    b.append(e);
+    // hit when the new one touches it, then pushed along until that one stops, and on from there
+    const gap = Math.min(far, (reach + width) / 2), end = BEAT + 40;
+    if (e.tagName === 'SPAN') part(e, [{ transform: 'none' }, { offset: (1 - gap / far) * BEAT / end, transform: 'none' }, { offset: 0.66, opacity: 1 }, { offset: BEAT / end, transform: `translate(${-gap}px, .03em) rotate(-11deg)` }, { opacity: 0, transform: `translate(${-gap * 1.25}px, .05em) rotate(-15deg)` }], end);
+    else part(e, { opacity: [1, 1, 0], translate: '0 40px', easing: SINK }, 120);
+  }
   if (ms) big.t = setTimeout(() => { b.hidden = true; }, ms);
 }
 
-// The word runs over the board with the light, from the side of the last tile: then my time, and my place among who is through.
+// What a word sets off when it lands.
+const land = (ms, fn) => { const race = L; if (calm.matches) fn(); else setTimeout(() => { if (L === race) fn(); }, ms); };
+
+// The word, letter by letter as one reads it, then my time and my place among who is through.
 function cleared(last, best) {
   const word = 'Cleared', facts = [[best ? 'New best' : 'Time', clock(L.ms)]];
   if (mode !== 'daily') facts.push(['Place', ordinal(1 + view.race.runners.filter((r) => r.id !== myId() && r.ms).length)]);
   big(word, 'clear', 0, ' ');
-  const [top, sub] = $('#big').children, stage = $('#stage').getBoundingClientRect();
-  const right = renderer?.rectOf(last).x > stage.left + stage.width / 2;
+  const [top, sub] = $('#big').children, tile = renderer?.rectOf(last);
+  L.last = tile && new DOMRect(tile.x, tile.y, tile.w, tile.h); // should I win, my flag comes from here
   top.setAttribute('aria-hidden', 'true'); // #live says it in one word
   top.replaceChildren(...[...word].map((ch, n) => {
     const letter = el('i', '', ch);
-    letter.style.setProperty('--n', right ? word.length - 1 - n : n);
+    letter.style.setProperty('--n', n);
     return letter;
   }));
   sub.replaceChildren(...facts.map(([label, value]) => {
@@ -577,7 +631,6 @@ function showMine(n) {
 
 /* ---------- rivals ---------- */
 
-const css = getComputedStyle(document.documentElement);
 const CELL_OPEN = css.getPropertyValue('--clear').trim(), CELL_SHUT = css.getPropertyValue('--stroke').trim();
 
 function buildRivals(v) {
@@ -591,7 +644,7 @@ function buildRivals(v) {
     li.append(map, who, pct, pips);
     li.dataset.who = r.id;
     li.style.setProperty('--i', i);
-    li.addEventListener('animationend', (e) => { if (e.target === li) li.classList.remove('new'); }); // or it would surface again after a boom
+    li.addEventListener('animationend', (e) => { if (e.target === li) li.classList.remove('new', 'push'); }); // or it would surface again after a boom
     if (document.body.classList.contains('watching')) {
       li.tabIndex = 0;
       li.setAttribute('role', 'button');
@@ -647,10 +700,12 @@ function updateRivals(v) {
     paint(c, r.open);
     const who = v.roster.find((x) => x.id === r.id);
     const label = who?.away ? 'Away' : r.gone ? 'Left' : r.ms ? 'Done' : `${r.pct}%`;
+    const hot = !r.gone && !r.ms && r.pct >= 90 && v.race.phase === 'go', jump = r.pct - (c.p ?? r.pct);
     digits(c.pct, label);
     if (c.p !== r.pct) c.li.style.setProperty('--p', (c.p = r.pct) / 100);
+    if (jump > 7 && !hot && v.race.phase === 'go') replay(c.li, 'push'); // only a big opening, or the panel would never rest
     c.li.classList.toggle('lead', front === r && r.pct > 10);
-    c.li.classList.toggle('hot', !r.gone && !r.ms && r.pct >= 90 && v.race.phase === 'go');
+    c.li.classList.toggle('hot', hot);
     c.li.classList.toggle('gone', r.gone);
     if (r.k > c.k) { replay(c.li, 'boom'); setTimeout(() => c.li.classList.remove('boom'), 700); }
     c.k = r.k;
@@ -715,27 +770,30 @@ function showResult(v) {
   if (won && second) line += second.ms ? ` ${nameOf(second.id)} was ${secs(second.ms - w.ms)} behind.` : ` ${nameOf(second.id)} was only at ${second.pct}%.`;
   else if (me && !won) line += me.ms ? ` You were ${secs(me.ms - w.ms)} behind.` : ` You were at ${me.pct}%.`;
   const flag = v.roster.find((p) => p.id === w.id)?.flag ?? FLAGS[0].id;
+  scene('over', flag);
   $('#resFlag').src = flagImage(flag, 192);
   $('#resTitle').textContent = won ? 'You take the race' : `${nameOf(w.id)} takes the race`;
   $('#resText').textContent = line.trim();
-  $('#result').hidden = false;
-  scene('over', flag);
-  rolls.delete($('#resTime'));
-  $('#resTime').textContent = w.ms ? clock(w.ms) : '';
-  $('#resChart').replaceChildren();
-  drawLesson($('#resCoach'), L.lesson); // before the chart, which is taller without one
-  recap.chart($('#resChart'), { roster: v.roster, me: myId() });
-  replayResult(w.id, flag);
   $('#live').textContent = `${$('#resTitle').textContent}. ${line}`;
-  // the word goes first, however slow the machine: until it is gone the card stands still in its first, clear frame
-  const word = $('#big'), card = $('#result');
-  word.classList.remove('in');
-  big('');
-  card.classList.add('wait');
-  Promise.allSettled(word.getAnimations().map((a) => a.finished)).then(() => {
-    card.classList.remove('wait');
+  // the winner's flag comes from their card, mine from the last tile I opened
+  const race = L, from = won ? L.last : L.cards.get(w.id)?.li.querySelector('.nm img').getBoundingClientRect();
+  const show = () => {
+    if (L !== race) return;
+    $('#result').hidden = false;
+    $('#resTime').textContent = '';
     if (w.ms) roll($('#resTime'), w.ms, clock, 700);
-  });
+    $('#resChart').replaceChildren();
+    drawLesson($('#resCoach'), L.lesson); // before the chart, which is taller without one
+    const chart = () => recap.chart($('#resChart'), { roster: v.roster, me: myId() });
+    chart();
+    replayResult(w.id, flag);
+    chart(); // again, at the width the replay has left it
+    fly(from, $('#resFlag'), 110); // last, now the card has its height; over its edge, so it crosses no word
+  };
+  // the word goes first, the card takes its place
+  const word = !$('#big').hidden && !calm.matches;
+  big('');
+  if (word) setTimeout(show, GONE + 20); else show();
 }
 
 /* ---------- the winning run, played back ---------- */
@@ -793,7 +851,7 @@ function showPodium(v, entering) {
     li.dataset.who = p.id;
     won.append(n, el('small', '', wins(p)));
     step.append(won);
-    if (entering) roll(n, p.wins, String, 900);
+    if (entering) roll(n, p.wins, String, i ? 300 : 420, i ? GONE + 150 + (2 - i) * 200 : HIT);
     li.classList.toggle('away', !!p.away);
     li.append(badge(p.flag), el('b', '', p.name));
     if (p.away) li.append(el('small', 'aw-l', 'Away'));
@@ -849,7 +907,7 @@ function renderLobby(v) {
     const li = el('li'), who = el('span', 'who'), you = p.id === myId();
     li.dataset.who = p.id;
     li.classList.toggle('new', !here.has(p.id));
-    li.style.setProperty('--i', here.size ? 0 : i);
+    li.style.setProperty('--i', here.size ? 0 : i + 5); // the first ones after the screen they stand on
     const role = p.bot !== null ? 'Bot' : online && i === 0 ? (you ? 'You, hosting' : 'Host') : you ? 'You' : 'Friend';
     li.classList.toggle('away', !!p.away);
     who.append(el('b', '', p.name), el('small', '', p.away ? 'Away' : p.voice ? `${role}, in voice` : role));
@@ -1115,6 +1173,7 @@ for (const b of $$('.react')) b.addEventListener('click', () => {
   // open beside the button that asked, above it when it sits low
   const r = b.getBoundingClientRect(), w = Math.min(336, innerWidth - 16), h = 112 + 52 * (Math.ceil(voiceBox.childElementCount / 2) + (getComputedStyle(boxSound).display !== 'none'));
   pop.style.left = `${clamp(r.left, 8, innerWidth - w - 8)}px`;
+  pop.style.transformOrigin = `${r.left + r.width / 2 - parseFloat(pop.style.left)}px ${r.top > innerHeight / 2 ? '100%' : '0%'}`;
   pop.style.top = `${clamp(r.top > innerHeight / 2 ? r.top - h - 8 : r.bottom + 8, 8, innerHeight - h - 8)}px`;
 });
 addEventListener('keydown', (e) => {
@@ -1256,7 +1315,8 @@ function onView(v) {
     if (entering) {
       setScreen('podium');
       const champ = v.roster.reduce((a, b) => (b.wins > a.wins ? b : a));
-      renderer?.celebrate?.({ flag: champ.flag });
+      renderer?.celebrate?.({ flag: champ.flag, wait: calm.matches ? 0 : HIT });
+      audio.play('podium');
     }
   } else if (v.race) {
     setScreen('race');
@@ -1274,21 +1334,25 @@ function onView(v) {
     setHeat(r.phase === 'go' ? clamp((front - 60) / 40, 0, 1) : 0);
     if (r.phase === 'countdown') {
       const n = Math.max(1, Math.ceil(r.t / 1000));
-      if (n !== L.count && L.field) { L.count = n; renderer?.pulse?.(n === 1 ? 1 : 0.7); audio.play('pulse'); big(String(n), 'count', 0, mode === 'daily' ? `Daily dive #${log.daily(daily.date).number}` : depthName()); audio.play('tick'); }
+      if (n !== L.count && L.field) {
+        big(String(n), L.count ? 'count' : 'count first', 0, mode === 'daily' ? `Daily dive #${log.daily(daily.date).number}` : depthName());
+        land(L.count ? BEAT : BEAT + GONE, () => { renderer?.pulse?.(1.1 - n * 0.2); audio.play('pulse'); audio.play('tick'); });
+        L.count = n;
+      }
     }
-    if (r.phase !== L.phase) {
-      $('#keys').hidden ||= r.phase !== 'countdown';
-      if (r.phase === 'go' && L.field) { L.goAt = performance.now() - (mode === 'daily' ? daily.base : 0); big('Go', 'go', 700); audio.play('go'); $('#live').textContent = 'Go'; saveDive(); }
-      if (r.phase === 'over') { L.boomAt = 0; showResult(v); logRace(v); }
-      L.phase = r.phase;
-    }
-    // a page that slept through Go starts its clock late: the host's clock corrects it
-    if (r.phase === 'go' && mode !== 'daily' && L.goAt) L.goAt = Math.min(L.goAt, performance.now() - r.t);
     if (r.phase === 'over') {
       const last = v.roster.some((p) => p.wins >= WINS);
       text('#resNext span', `${last ? 'Final standings' : 'Next race'} in ${Math.ceil(r.t / 1000)}`);
       $('#resNext').style.setProperty('--p', r.t / OVER);
     }
+    if (r.phase !== L.phase) {
+      $('#keys').hidden ||= r.phase !== 'countdown';
+      if (r.phase === 'go' && L.field) { L.goAt = performance.now() - (mode === 'daily' ? daily.base : 0); big('Go', 'go', 500); land(BEAT, () => renderer?.pulse?.(1.5)); audio.play('go'); $('#live').textContent = 'Go'; saveDive(); }
+      if (r.phase === 'over') { L.boomAt = 0; showResult(v); logRace(v); }
+      L.phase = r.phase;
+    }
+    // a page that slept through Go starts its clock late: the host's clock corrects it
+    if (r.phase === 'go' && mode !== 'daily' && L.goAt) L.goAt = Math.min(L.goAt, performance.now() - r.t);
   }
   for (const ev of events) {
     const mine = ev.id === myId();
@@ -1785,6 +1849,7 @@ async function copy(value, field, done) {
   try {
     await navigator.clipboard.writeText(value);
     field.hidden = true;
+    if (field.id === 'copyText') hop($('#bigCode').children);
     toast(done);
   } catch {
     field.value = value;
@@ -1804,6 +1869,8 @@ codeInput.addEventListener('input', () => {
 $('#joinForm').addEventListener('submit', (e) => {
   e.preventDefault();
   if (!CODE_RE.test(codeInput.value)) {
+    codeInput.removeAttribute('aria-invalid');
+    void codeInput.offsetWidth; // a second wrong code is refused as clearly as the first
     codeInput.setAttribute('aria-invalid', 'true');
     $('#codeErr').textContent = 'Codes are four letters, no vowels. Check with your host.';
     codeInput.focus();
