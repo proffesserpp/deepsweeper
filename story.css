@@ -272,7 +272,18 @@
   animation-delay: var(--d);
 }
 
-/* Scene 2: the flag is planted, then the other closed tile opens. */
+/* Scene 2: a press on the tile, the flag is planted, the 1 turns green and the rest next to it opens. */
+.story-press {
+  position: absolute;
+  z-index: 2;
+  inset: -4%;
+  border: calc(var(--t) * 0.07) solid var(--text);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  animation: story-press calc(var(--dur-3) * 1.6) var(--ease-out) var(--d) backwards;
+}
+.story-done { outline: 3px solid var(--clear); outline-offset: 2px; }
 .story-plant { animation: story-plant var(--dur-2) var(--ease-spring) backwards; animation-delay: var(--d); }
 .story-plant .story-cloth {
   transform-origin: left center;
@@ -296,6 +307,10 @@
 .story-lane { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); }
 .story-slot { display: block; min-height: 1.4em; }
 .story-tag { font: var(--type-label); letter-spacing: var(--track-label); color: var(--text-2); }
+/* three wins take the match */
+.story-pips { display: flex; gap: var(--sp-1); }
+.story-pips i { width: 12px; height: 12px; border-radius: 3px; background: var(--pressed); box-shadow: inset 0 0 0 1px var(--stroke-strong); }
+.story-pips .is-won { background: var(--clear); box-shadow: none; animation: story-pip var(--dur-3) var(--ease-spring) var(--d) backwards; }
 .story-win {
   display: block;
   font: var(--type-strong);
@@ -305,12 +320,15 @@
   animation-delay: var(--d);
 }
 
-/* The winning board stands a little proud of the others. */
+/* The winning board stands proud with the player's flag on it; the others fall back. */
 .story-lane-won .story-board {
   translate: 0 -8px;
-  animation: story-lift var(--dur-3) var(--ease-spring) backwards;
-  animation-delay: var(--win);
+  animation: story-lift var(--dur-3) var(--ease-spring) var(--win) backwards;
 }
+.story-lane:not(.story-lane-won) .story-board { opacity: 0.55; animation: story-dim var(--dur-3) var(--ease-out) var(--win) backwards; }
+.story-trophy { z-index: 1; left: 34%; top: auto; bottom: 18%; height: 36%; scale: 1.8; }
+.story-trophy.story-plant { animation-delay: var(--win); }
+.story-trophy.story-plant .story-cloth { animation-delay: calc(var(--win) + var(--dur-1)); }
 
 /* A scene's tiles are dealt in a wave from the upper left. The hit scene's boards move as wholes. */
 .story-scene.is-active .story-board:not(.story-hit-old, .story-hit-new) .story-tile {
@@ -321,12 +339,16 @@
   animation: story-deal var(--dur-3) var(--ease-out) backwards, story-lit var(--dur-3) var(--ease-out) backwards;
   animation-delay: calc(var(--w) * var(--stagger)), var(--d);
 }
+.story-scene.is-active .story-board .story-tile.story-done {
+  animation: story-deal var(--dur-3) var(--ease-out) backwards, story-done var(--dur-2) var(--ease-out) backwards;
+  animation-delay: calc(var(--w) * var(--stagger)), 1300ms;
+}
 
 /* Scene sizes. --t is one tile, sized so the scene fits a phone in either orientation. */
 .story-art-count .story-board { --t: min(22cqw, 28cqh); }
-.story-art-flag .story-board { --t: min(18cqw, 26cqh); }
+.story-art-flag .story-board { --t: min(22cqw, 28cqh); }
 .story-art-hit .story-board { --t: min(14cqw, 17cqh); }
-.story-art-race .story-race { --t: min(6cqw, 14cqh); }
+.story-art-race .story-race { --t: min(6.2cqw, 14cqh); }
 
 /* Landscape: words on the left, picture on the right, both full height. */
 @media (orientation: landscape) {
@@ -430,6 +452,8 @@
   100% { opacity: 0; transform: translateY(calc(var(--t) * 0.14)) scale(0.82); }
 }
 
+@keyframes story-done { from { outline-color: transparent; outline-offset: 12px; } }
+
 @keyframes story-lit {
   0% { outline-color: transparent; }
   30% { outline-color: var(--n1); }
@@ -447,7 +471,9 @@
   35% { opacity: 0.5; }
 }
 /* the small boards need a firmer edge to read once open */
+/* opened ground on the small boards is green: how far each diver is reads at a glance */
 .story-race .story-tile { background: linear-gradient(150deg, var(--deep), var(--surface)); box-shadow: inset 1px 2px 3px var(--abyss), inset -1px -1px 0 var(--stroke-strong); }
+.story-race .story-tile.is-open { background: color-mix(in srgb, var(--clear) 45%, var(--deep)); }
 
 @keyframes story-break {
   0% { opacity: 1; transform: none; }
@@ -464,6 +490,17 @@
 @keyframes story-deal { from { opacity: 0; translate: 0 calc(var(--t) * 0.3); } }
 
 @keyframes story-unfurl { from { transform: scaleX(0.1); } }
+
+@keyframes story-press {
+  0% { opacity: 0; transform: scale(1.7); }
+  30% { opacity: 1; }
+  75% { opacity: 1; transform: scale(0.8); }
+  100% { opacity: 0; transform: scale(0.8); }
+}
+
+@keyframes story-dim { from { opacity: 1; } }
+
+@keyframes story-pip { from { background: var(--pressed); box-shadow: inset 0 0 0 1px var(--stroke-strong); scale: 1.8; } }
 
 @keyframes story-lift { from { translate: 0 0; } }
 

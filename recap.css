@@ -34,6 +34,11 @@
   gap: var(--sp-3);
   flex-wrap: wrap;
   width: 100%;
+  max-width: 640px;
+}
+/* stacked under the chart, the sentence ends where the plot ends, short of the badges */
+@media (min-width: 600px) and (min-height: 541px) {
+  .rc-coach { box-sizing: border-box; padding-right: 25px; }
 }
 .rc-board { display: block; flex: none; }
 .rc-coach-line {

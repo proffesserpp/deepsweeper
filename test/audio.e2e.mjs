@@ -144,6 +144,32 @@ const data = await page.evaluate(async (names) => {
     });
   }
 
+  // colour per depth: tap, open, flag and clear at depths 1 to 5, bed silent (hidden at unlock), random fixed
+  out.colour = {};
+  {
+    const savedRandom = Math.random;
+    Math.random = () => 0.5;
+    const render = async (name, d) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      window.__len = 88200; window.__now = 0;
+      const a = window.__createAudio(); a.unlock(); a.scene({ depth: d, heat: 0 }); a.play(name, 1, 0);
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      return (await window.__last.startRendering()).getChannelData(0).slice();
+    };
+    const db = (x) => 10 * Math.log10(x + 1e-12);
+    for (const name of ['open', 'flag', 'unflag', 'clear']) {
+      const ref = await render(name, 1), refSq = ref.reduce((q, v) => q + v * v, 0);
+      out.colour[name] = [];
+      for (let d = 1; d <= 5; d++) {
+        const x = d === 1 ? ref : await render(name, d);
+        let sq = 0, dif = 0;
+        for (let i = 0; i < x.length; i++) { sq += x[i] * x[i]; dif += (x[i] - ref[i]) ** 2; }
+        out.colour[name].push({ db: db(sq / x.length), change: Math.sqrt(dif / (refSq + 1e-12)) });
+      }
+    }
+    Math.random = savedRandom;
+  }
+
   // no sound before unlock: no context is even created
   const m0 = window.__made;
   const early = window.__createAudio();
@@ -427,6 +453,15 @@ check(data.bedHeat0.peak > 0.01 && data.bedHeat0.peak < 0.08, `bed at heat 0: pe
 check(data.bedMuted.peak === 0, `setMuted(true) silences the bed (peak ${data.bedMuted.peak})`);
 check(data.bedPlayers.peak < 0.95, `bed + 8 players + boom: peak ${data.bedPlayers.peak.toFixed(3)} < 0.95, no clipping`);
 check(data.bedPlayers.peak > data.bedPeaks[4].peak * 3, `the effects sit well over the bed (${data.bedPlayers.peak.toFixed(3)} vs bed ${data.bedPeaks[4].peak.toFixed(3)})`);
+
+// Round 7 (ROUND7.md section G): each depth's tap, open, flag and clear sound differs from depth 1 and stays within 1 dB of it
+{
+  const rows = Object.entries(data.colour).flatMap(([n, r]) => r.slice(1).map((s, i) => ({ n, d: i + 2, change: s.change, gap: s.db - r[0].db })));
+  const ok = rows.every(r => r.change > 0.1 && Math.abs(r.gap) <= 1);
+  const worst = rows.reduce((w, r) => (Math.abs(r.gap) > Math.abs(w.gap) ? r : w));
+  const least = rows.reduce((w, r) => (r.change < w.change ? r : w));
+  check(ok, `depths 2 to 5 of open, flag, unflag and clear differ from depth 1 (least change ${least.change.toFixed(2)}, ${least.n} at ${least.d}) and stay within 1 dB (largest ${worst.gap.toFixed(2)} dB, ${worst.n} at ${worst.d})`);
+}
 
 console.log('\n-- interrupted (iPhone) --');
 const ios = data.ios;

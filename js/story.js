@@ -98,6 +98,17 @@ function cell(reduce, o = {}) {
   if (o.n) t.append(el('b', `story-num story-n${o.n}`, String(o.n)));
   if (o.mine) t.append(mine());
   if (o.burst && !reduce) t.append(el('i', 'story-burst'));
+  if (o.wave !== undefined) {
+    const wave = el('i', 'story-wave');
+    wave.style.setProperty('--d', `${o.wave}ms`);
+    t.append(wave);
+  }
+  if (o.done) t.classList.add('story-done');
+  if (o.press !== undefined && !reduce) {
+    const ring = el('i', 'story-press');
+    ring.style.setProperty('--d', `${o.press}ms`);
+    t.append(ring);
+  }
   if (o.flag) {
     const f = flag();
     if (!reduce) f.classList.add('story-plant');
@@ -138,16 +149,16 @@ function art(kind, reduce) {
     });
     w.append(board(3, cells, 'story-count'));
   } else if (kind === 'flag') {
-    // 4 x 3: the 1 at top has one closed neighbour, the mine. Flag it, and the 1 on the right is satisfied, so its last closed neighbour opens.
-    const mines = [2, 8];
-    const n = numbers(4, 3, mines);
-    const cells = Array.from({ length: 12 }, (_, i) => {
-      if (i === 2) return cell(reduce, { lit: true, d: 400, flag: true, fd: 1000 });
-      if (i === 3) return cell(reduce, { reveal: true, n: n[i], d: 2600 });
-      if (i === 8) return cell(reduce, {});
-      return cell(reduce, { open: true, n: n[i], lit: i === 1 || i === 7, d: i === 1 ? 300 : 1600 });
+    // 3 x 3: hold on the mine, the flag lands, the 1 is satisfied, everything else next to it opens green.
+    const n = numbers(3, 3, [0]);
+    const ring = [1, 2, 5, 8, 7, 6, 3];
+    const cells = Array.from({ length: 9 }, (_, i) => {
+      if (i === 0) return cell(reduce, { flag: true, fd: 1000, press: 350 });
+      if (i === 4) return cell(reduce, { open: true, n: n[i], done: true });
+      const d = 1700 + ring.indexOf(i) * 100;
+      return cell(reduce, { reveal: true, n: n[i], d, wave: d });
     });
-    w.append(board(4, cells, 'story-flagging'));
+    w.append(board(3, cells, 'story-flagging'));
   } else if (kind === 'hit') {
     // a board blows apart at the mine, and a different one rises
     const mA = [7, 12, 16];
@@ -172,24 +183,26 @@ function art(kind, reduce) {
     const cellsB = Array.from({ length: 20 }, (_, i) => cell(reduce, { open: patch.has(i), n: nB[i] }));
     w.append(board(5, cellsA, 'story-hit-old'), board(5, cellsB, 'story-hit-new story-board-rise', 2200));
   } else {
-    // three boards filling at their own speed; the fastest gets the label
-    const lanes = [['Chill', 300], ['Steady', 210], ['Cracked', 140]].map(([name, step], k) => {
-      const cells = Array.from({ length: 16 }, (_, i) => cell(reduce, { reveal: true, d: i * step }));
-      if (k === 2) {
-        cells.forEach((c, i) => {
-          const wave = el('i', 'story-wave');
-          wave.style.setProperty('--d', `${15 * step + 240 + ((i % 4) + Math.floor(i / 4)) * 60}ms`);
-          c.append(wave);
-        });
-      }
+    // three boards filling green at their own speed; the first one full gets the flag and one of three wins
+    const won = 16 * 90 + 240;
+    const lanes = [['Chill', 7, 200], ['Steady', 11, 130], ['Cracked', 16, 90]].map(([name, count, step], k) => {
+      const first = k === 2;
+      const cells = Array.from({ length: 16 }, (_, i) =>
+        cell(reduce, i < count ? { reveal: true, d: i * step, wave: first ? won + ((i % 4) + Math.floor(i / 4)) * 60 : undefined } : {}));
       const slot = el('span', 'story-slot');
-      if (k === 2) {
-        const win = el('b', 'story-win', 'Cleared first');
-        win.style.setProperty('--d', `${15 * step + 240}ms`);
-        slot.append(win);
+      const b = board(4, cells, 'story-race');
+      const pips = el('span', 'story-pips', el('i', first ? 'is-won' : ''), el('i', ''), el('i', ''));
+      if (first) {
+        const label = el('b', 'story-win', 'Cleared first');
+        slot.append(label);
+        const f = flag();
+        f.classList.add('story-trophy');
+        if (!reduce) f.classList.add('story-plant');
+        b.append(f);
       }
-      const lane = el('div', `story-lane${k === 2 ? ' story-lane-won' : ''}`, slot, board(4, cells, 'story-race'), el('span', 'story-tag', name));
-      lane.style.setProperty('--win', `${15 * step + 240}ms`);
+      const lane = el('div', `story-lane${first ? ' story-lane-won' : ''}`, slot, b, el('span', 'story-tag', name), pips);
+      lane.style.setProperty('--win', `${won}ms`);
+      lane.style.setProperty('--d', `${won}ms`);
       return lane;
     });
     w.append(el('div', 'story-row', ...lanes));

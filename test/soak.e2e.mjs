@@ -1,4 +1,4 @@
-// Six races in a row, solo with bots: page errors, DOM nodes, JS heap after a forced GC, live audio nodes.
+// Seven races in a row, solo with bots: page errors, DOM nodes, JS heap after a forced GC, live audio nodes.
 // Run: NODE_PATH=$(npm root -g) node test/soak.e2e.mjs   (project served at BASE). Under 90 s.
 import assert from 'node:assert/strict'
 import { execSync } from 'node:child_process'
@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 let playwright
 try { playwright = require('playwright') } catch { playwright = require(execSync('npm root -g').toString().trim() + '/playwright') }
-const BASE = process.env.BASE ?? 'http://localhost:3000/', RACES = 6
+const BASE = process.env.BASE ?? 'http://localhost:3000/', RACES = 7
 
 const browser = await playwright.chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'] })
 try {
@@ -67,11 +67,11 @@ try {
     if (await page.evaluate(() => window.__sweep__.view.screen === 'podium')) await page.click('#bRematch')
   }
 
-  // race 1 is warm-up (caches, first cards); race 2 is the baseline
-  const [, base] = samples, last = samples.at(-1)
+  // by race 4 every screen has been built once, the podium too; race 7 comes after the second podium
+  const base = samples[3], last = samples.at(-1)
   assert.deepEqual(errors, [])
   assert.ok(last.made > base.made, 'sound never played, so the audio count means nothing')
-  assert.ok(last.dom <= base.dom + 30, `DOM nodes grew ${base.dom} -> ${last.dom}`)
+  assert.ok(last.dom <= base.dom + 5, `DOM nodes grew ${base.dom} -> ${last.dom}`)
   assert.ok(last.heap <= base.heap * 1.25 + 2, `heap grew ${base.heap.toFixed(1)} -> ${last.heap.toFixed(1)} MB`)
   assert.ok(last.audio <= base.audio + 6, `live audio nodes grew ${base.audio} -> ${last.audio}`)
   console.log('PASS')

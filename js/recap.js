@@ -98,6 +98,9 @@ export function createRecap() {
       lines.push({ rec: { pts: rec.pts.slice(), booms: rec.booms.slice(), clear: rec.clear, gone: rec.gone }, name: String(m.name || 'Player'), flag: flagOf(m.flag).id, color: flagOf(m.flag).color, mine: id === me, last });
     }
     lines.sort((a, b) => a.mine - b.mine);           // mine last, so it is drawn on top
+    // the axis starts a second before anybody opened anything: the flat wait before it says nothing
+    const rise = Math.min(...lines.map(l => l.rec.pts.find(p => p[1] > 0)?.[0] ?? Infinity));
+    const t0 = Number.isFinite(rise) ? Math.max(0, Math.min(rise - 1000, span - 5000)) : 0;
 
     // One sentence for screen readers: who led, and how the player of this screen did.
     const first = lines.filter(l => l.rec.clear).sort((a, b) => a.rec.clear[0] - b.rec.clear[0])[0];
@@ -121,7 +124,7 @@ export function createRecap() {
       for (const [k, v] of Object.entries({ viewBox: `0 0 ${W} ${H}`, width: W, height: H })) svg.setAttribute(k, v);
       const size = Math.max(6, Math.min(14, Math.floor((H - 4) / Math.max(1, lines.length)) - 3));  // badge
       const BX = W - size - 2, X1 = BX - 9, Y1 = H - 20;
-      const X = t => X0 + (t / span) * (X1 - X0);
+      const X = t => X0 + (Math.max(0, t - t0) / (span - t0)) * (X1 - X0);
       const Y = p => Y1 - (p / 100) * (Y1 - Y0);
       svg.replaceChildren();
       svg.classList.toggle('rc-in', enter);
@@ -132,7 +135,7 @@ export function createRecap() {
       for (const p of [100, 50]) svg.append(el('line', { x1: X0, x2: X1, y1: Y(p), y2: Y(p) }, 'rc-grid'));
       svg.append(el('line', { x1: X0, x2: X1, y1: Y1, y2: Y1 }, 'rc-axis'));
       for (const p of [100, 50, 0]) tick(X0 - 6, Y(p) + 4.5, 'end', `${p}%`);
-      tick(X0, H - 2, 'start', '0:00');
+      tick(X0, H - 2, 'start', clock(t0));
       tick(X1, H - 2, 'end', clock(span));
 
       const defs = el('defs');

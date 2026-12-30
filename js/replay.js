@@ -86,6 +86,7 @@ const active = new WeakMap();   // canvas -> its running replay, so a second pla
 const ease = p => 1 - (1 - p) ** 3, unease = q => 1 - Math.cbrt(1 - q);
 
 // When each tile lights on screen (ms of playback): tiles that opened together run outwards from their middle.
+// rank is the tile's place in the run (0 first opening, 1 last one), tip the tile that finished it.
 function schedule({ board: { w, mines }, at, end }, D) {
   const lit = new Float64Array(at.length).fill(Infinity), batches = new Map();
   at.forEach((t, i) => {
@@ -94,31 +95,35 @@ function schedule({ board: { w, mines }, at, end }, D) {
     if (!batches.has(when)) batches.set(when, []);
     batches.get(when).push(i);
   });
-  let last = 0;
-  for (const [when, tiles] of batches) {
+  const rank = new Float32Array(at.length);
+  let last = 0, tip = -1, n = 0;
+  // by time, not by arrival: the tiles no frame caught share the end
+  for (const [when, tiles] of [...batches].sort((a, b) => a[0] - b[0])) {
     const mid = f => tiles.reduce((s, i) => s + f(i), 0) / tiles.length;
     const mx = mid(i => i % w), my = mid(i => Math.floor(i / w));
     const far = tiles.map(i => Math.hypot(i % w - mx, Math.floor(i / w) - my)), near = Math.min(...far);
+    tip = tiles[far.indexOf(near)];
     tiles.forEach((i, k) => {
+      rank[i] = batches.size > 1 ? n / (batches.size - 1) : 1;
       lit[i] = (end > 0 ? unease(when / end) * D : 0) + (far[k] - near) * RING;
       last = Math.max(last, lit[i]);
     });
+    n++;
   }
-  return { lit, last };
+  return { lit, last, rank, tip };
 }
 
 // Draws the run on the canvas: it fills the canvas width, the height follows the board. The opens take at most
 // `seconds` (sped up when the run is longer, real time when shorter), then the winner's flags go up on the mines.
-// The last frame stays. still: the finished board at once.
+// The last frame stays: the path (early tiles dark, late ones light), the flags, the last tile pale. still: the finished board at once.
 export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
   active.get(canvas)?.stop();
   const tl = timeline(run);
   if (!tl) return { stop() {} };
-  const { board, end } = tl, { w, h, nums, mines } = board;
+  const { board, end } = tl, { w, h, mines } = board;
   const css = getComputedStyle(document.documentElement), token = n => css.getPropertyValue(n).trim();
-  const shut = token('--stroke'), open = token('--deep'), light = token('--text'), dark = token('--abyss'), font = token('--font-body');
+  const shut = token('--stroke'), open = token('--deep'), light = token('--text'), dark = token('--abyss');
   const accent = FLAGS.find(f => f.id === run.flag)?.color ?? token('--clear');
-  const digits = [1, 2, 3, 4, 5, 6, 7, 8].map(n => token(`--n${n}`));
   canvas.style.setProperty('--rp-accent', accent);
 
   const dpr = globalThis.devicePixelRatio || 1;
@@ -128,13 +133,10 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
   canvas.height = Math.round(cssH * dpr);
   const g = canvas.getContext('2d');
   g.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);   // drawing in tiles from here on
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = `800 0.76px ${font}`;
-  // digits only where they reach 13 px; a smaller board says it with the tint alone
-  const showNums = cell >= 17, gap = Math.max(0.05, 0.5 / cell), side = 1 - 2 * gap;
+  const gap = Math.max(0.05, 0.5 / cell), side = 1 - 2 * gap;
 
   const D = Math.min(seconds * 1000, end);
-  const { lit, last } = schedule(tl, D);
+  const { lit, last, rank, tip } = schedule(tl, D);
   const raise = i => last + FLASH * 0.4 + (i % w + Math.floor(i / w)) * 14;   // the flags, from the upper left
   const SWEEP = 600, done = last + FLASH * 0.4 + (w + h) * 14 + 200;   // then one band of light crosses the finished board
   const total = done + SWEEP;
@@ -154,12 +156,10 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
         const age = (now - lit[i]) / FLASH, glow = Math.max(0, 1 - age);
         const sink = 0.18 * Math.max(0, 1 - age * 3);   // the tile gives: it arrives small and settles
         fill(x, y, open);
-        fill(x + sink, y + sink, accent, Math.min(1, (nums[i] > 0 ? 0.3 : 0.2) + 0.7 * glow * glow + 0.3 * shine), side - 2 * sink, side - 2 * sink);
+        const p = rank[i];
+        fill(x + sink, y + sink, accent, Math.min(1, 0.14 + 0.78 * p + 0.7 * glow * glow + 0.3 * shine), side - 2 * sink, side - 2 * sink);
+        fill(x + sink, y + sink, light, Math.max(0, p - 0.6) * 0.6, side - 2 * sink, side - 2 * sink);   // the end of the run is lightest, whatever the colour
         if (glow > 0.5) fill(x, y, light, (glow - 0.5) * 0.8);
-        if (showNums && nums[i] > 0) {
-          g.fillStyle = glow > 0.35 ? dark : digits[nums[i] - 1];
-          g.fillText(String(nums[i]), col + 0.5, row + 0.54);
-        }
         continue;
       }
       fill(x, y, shut);                               // stone, lit from the upper left
@@ -172,11 +172,17 @@ export function playRun(canvas, run, { seconds = 4, still = false } = {}) {
         const cx = col + 0.5, cy = row + 0.5 + (1 - ease(up)) * 0.25;
         g.globalAlpha = up;
         g.fillStyle = light;
-        g.fillRect(cx - 0.3, cy - 0.36, 0.13, 0.74);
+        g.fillRect(cx - 0.32, cy - 0.4, 0.14, 0.82);
         g.fillStyle = accent;                         // big enough to read as a flag on a 6 px tile
-        g.beginPath(); g.moveTo(cx - 0.17, cy - 0.38); g.lineTo(cx + 0.38, cy - 0.13); g.lineTo(cx - 0.17, cy + 0.14); g.fill();
+        g.beginPath(); g.moveTo(cx - 0.18, cy - 0.42); g.lineTo(cx + 0.44, cy - 0.14); g.lineTo(cx - 0.18, cy + 0.16); g.fill();
         g.globalAlpha = 1;
       }
+    }
+    if (tip >= 0 && lit[tip] <= now) {   // where the run ended: a pale tile with a dark dot, clear at 6 px in every flag colour
+      const x = tip % w, y = Math.floor(tip / w);
+      fill(x, y, light);
+      g.fillStyle = dark;
+      g.beginPath(); g.arc(x + 0.5, y + 0.5, 0.22, 0, 7); g.fill();
     }
   }
 

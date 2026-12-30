@@ -9,6 +9,10 @@ const PENTA = [0, 2, 4, 7, 9]; // pentatonic steps: flow climbs this scale, two 
 const DEPTH_HZ = [0, 130.8, 110, 92.5, 73.4, 58.3]; // index = depth; deeper = lower
 const HISS_HZ = [0, 1200, 900, 650, 450, 300]; // water hiss cutoff; deeper = duller
 const BED_LEVEL = [0, 0.04, 0.035, 0.03, 0.026, 0.022]; // peak with heat 1 stays under 0.08
+// The tap (open), flag, unflag and clear sounds take their colour from the depth: [lowpass Hz, resonance in dB (-3 is flat), pitch factor, tail].
+// Tail stretches each tone's decay, and energy grows with it, so loudness stays within 1 dB of depth 1 (checked in the test).
+const COLOUR = [null, [12000, -3, 1, 1], [3000, 2, 1, 0.85], [5000, 5, 1.03, 0.95], [2300, -3, 0.96, 1.1], [2000, -3, 0.9, 1.15]];
+const COLOURED = new Set(['open', 'flag', 'unflag', 'clear']);
 
 // T = tone(type, f0, f1, t, dur, gain, attack), H = hit(filterType, f0, f1, t, dur, gain, q): one-shot synth helpers.
 const SOUNDS = {
@@ -316,9 +320,18 @@ export function createAudio() {
       const fl = clamp(num(flow, 0), 0, 1);
       if (name === 'hover') { if (ctx.currentTime - hoverAt < 1 / 12) return; hoverAt = ctx.currentTime; } // at most 12 a second
       while (voices.length >= MAX_VOICES) steal(voices[0]);
+      const col = COLOURED.has(name) ? COLOUR[depth || 1] : null;
       const bus = ctx.createGain();
-      bus.connect(out);
       const v = { nodes: [bus], srcs: [], live: 0 };
+      if (col) { // one filter per sound, released with its voice
+        const flt = ctx.createBiquadFilter();
+        flt.type = 'lowpass';
+        flt.frequency.value = col[0];
+        flt.Q.value = col[1];
+        flt.connect(out);
+        bus.connect(flt);
+        v.nodes.push(flt);
+      } else bus.connect(out);
       voices.push(v);
 
       // Each source frees its voice when it ends, so nodes are disconnected as sounds finish.
@@ -340,11 +353,11 @@ export function createAudio() {
         return e;
       };
       const T = (type, f0, f1, t, dur, g, a) => {
-        const o = ctx.createOscillator();
+        const o = ctx.createOscillator(), pf = col ? col[2] : 1, d = dur * (col ? col[3] : 1);
         o.type = type;
-        o.frequency.setValueAtTime(f0, t);
-        if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
-        voice(o, t, dur, [env(ctx.createGain(), t, dur, g, a)]);
+        o.frequency.setValueAtTime(f0 * pf, t);
+        if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1 * pf, t + d);
+        voice(o, t, d, [env(ctx.createGain(), t, d, g, a)]);
       };
       const H = (type, f0, f1, t, dur, g, q) => {
         const s = ctx.createBufferSource(), flt = ctx.createBiquadFilter();

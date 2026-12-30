@@ -9,7 +9,7 @@ body {
   --safe-t: env(safe-area-inset-top, 0px); --safe-r: env(safe-area-inset-right, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px); --safe-l: env(safe-area-inset-left, 0px);
   --dir: 1; /* 1: diving, things arrive from below. -1: rising. main.js turns it with the screens */
-  --side: #0f1c24; --side-pale: #7f959d;
+  --side: var(--l3); --side-pale: #7f959d;
   --drop: rgb(var(--dark) / .55);
   /* a raised slab, the same object as a board tile: lit upper left edge, side face, shadow on the water */
   --slab: var(--lit), 1px 4px 0 var(--side), 5px 12px 16px var(--drop);
@@ -18,7 +18,7 @@ body {
   --slab-pale: var(--lit-pale), 1px 5px 0 var(--side-pale), 5px 13px 18px var(--drop);
 }
 /* everything cut from stone: the grain goes into the stone, not on top of it */
-.btn, .code span, .seg label::before, .say, kbd, #roster li, #logList li, #reactions, #rivals li, #mOpen::before, #bZoom, #callout, #sight, #keys, #watchNote, #result, #steps div, #rest li, #pdMines, #netBanner, #toast, #qrDialog { background-blend-mode: soft-light; }
+.btn, .code span, .seg label::before, .say, kbd, #roster li, #logList li, #reactions, #rivals li, #mOpen::before, #bZoom, #callout, #sight, #keys, #watchNote, #result, #steps div, #rest li, #look, #netBanner, #toast, #qrDialog { background-blend-mode: soft-light; }
 body[data-screen="race"], body[data-screen="podium"] { -webkit-user-select: none; user-select: none; }
 ::selection { background: var(--action); color: var(--on-action); }
 h1, h2 { font: var(--type-headline); letter-spacing: var(--track-headline); text-wrap: balance; overflow-wrap: anywhere; }
@@ -31,7 +31,7 @@ ul, ol { list-style: none; }
 .cap, .hint { color: var(--text-2); font: var(--type-label); letter-spacing: var(--track-label); }
 .hint { text-wrap: pretty; }
 /* icons; the recap's drawings size themselves */
-svg:where(:not(.rc-board, .rc-chart)) { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; flex: none; }
+svg:where(:not(.rc-board, .rc-chart)) { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; flex: none; }
 
 #board { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 #board:focus-visible { outline: none; } /* the tile cursor is the focus mark */
@@ -47,10 +47,10 @@ body.watching #mode, body.watching #mine-progress { display: none; }
 .screen[hidden] > * { translate: 0 calc(var(--dir) * -28px); }
 
 /* Leaving, one rule for everything that comes and goes: out faster than in, and out of the way from the first moment */
-:is([data-v], #sceneNote, #sight, #keys, #watchNote, #callout, #big, #result, #runView, #netBanner, #toast, #qrDialog, #reactions) {
+:is([data-v], #sceneNote, #sight, #keys, #watchNote, #callout, #big, #result, #netBanner, #toast, #qrDialog, #reactions) {
   transition: opacity 130ms linear, translate 160ms var(--ease-sink), display 160ms allow-discrete, overlay 160ms allow-discrete;
 }
-:is([data-v], #sceneNote, #sight, #keys, #watchNote, #callout, #big, #result, #runView, #netBanner, #toast)[hidden], #qrDialog:not([open]), #reactions:not(:popover-open) { opacity: 0; translate: 0 12px; pointer-events: none; }
+:is([data-v], #sceneNote, #sight, #keys, #watchNote, #callout, #big, #result, #netBanner, #toast)[hidden], #qrDialog:not([open]), #reactions:not(:popover-open) { opacity: 0; translate: 0 12px; pointer-events: none; }
 [data-v][hidden] { position: absolute; } /* main.js pins it where it stood, so what comes takes its place at once */
 
 /* menu and lobby: the dark water itself, thick on the left, clear before it reaches the board. --bleed: the part that is only water */
@@ -162,7 +162,9 @@ legend { font: var(--type-label); color: var(--text-3); margin-bottom: var(--sp-
   font: var(--type-poster); font-size: 2.75rem; line-height: 1.2; text-shadow: 1px 2px 0 var(--side); animation: tile var(--dur-3) var(--ease-spring) backwards; animation-delay: calc(var(--i, 0) * var(--stagger) * 2);
 }
 claude-share:empty { display: contents; }
-#roster { position: relative; display: grid; gap: 6px; }
+/* a full room scrolls inside its list, everything else stays where it is */
+.panel > .racers { flex: 0 1 auto; min-height: 11.5rem; }
+#roster { position: relative; display: grid; align-content: start; gap: 6px; min-height: 0; margin: 0 -14px -14px -6px; padding: 0 14px 14px 6px; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--stroke) transparent; -webkit-mask-image: linear-gradient(#000 calc(100% - 14px), transparent); mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
 #roster li {
   display: flex; align-items: center; gap: var(--sp-3); min-height: 54px; min-width: 0; padding: var(--sp-1) 6px var(--sp-1) var(--sp-2);
   border-radius: var(--r-2); background: var(--stone-low); box-shadow: var(--lit-low), 3px 6px 12px var(--drop);
@@ -179,7 +181,9 @@ claude-share:empty { display: contents; }
 /* enough people: the one thing to do wakes up */
 #bStart:not(:disabled) { animation: ready 420ms var(--ease-spring); }
 @keyframes ready { from { transform: scale(.96); } }
-#lobby > .stack > #bAddBot { align-self: start; margin-top: var(--sp-1); }
+#bAddBot { min-height: 44px; padding-block: var(--sp-2); font-size: var(--fs-label); }
+.invite .btn { white-space: nowrap; }
+.pair > #bQr { flex: 0 1 auto; }
 /* pick one of a few: a tray, and one slab that slides to the choice. It belongs to the first label, --at says how many places along */
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); padding: 0; isolation: isolate; }
 .seg legend { grid-column: 1 / -1; }
@@ -201,7 +205,7 @@ claude-share:empty { display: contents; }
 #lobby { --pb: calc(var(--sp-4) + var(--safe-b)); scroll-padding-bottom: 11rem; } /* 11rem: focus stays clear of the dock */
 .dock { position: sticky; bottom: calc(-1 * var(--pb)); margin-top: auto; padding: var(--sp-5) 0 var(--pb); }
 /* the water thickens under the dock, so rows that scroll below it are gone, and nobody sees an edge */
-.dock::before { content: ''; position: absolute; z-index: -1; inset: -1.5rem calc(-1 * var(--bleed)) 0 -3rem; pointer-events: none; background: linear-gradient(90deg, var(--abyss) 68%, rgb(6 11 15 / .6) 84%, transparent); -webkit-mask-image: linear-gradient(transparent, #000 3rem); mask-image: linear-gradient(transparent, #000 3rem); }
+.dock::before { content: ''; position: absolute; z-index: -1; inset: -1.5rem calc(-1 * var(--bleed)) 0 -3rem; pointer-events: none; background: linear-gradient(90deg, var(--abyss) calc(100% - var(--bleed) + 8px), rgb(6 11 15 / .6) calc(100% - var(--bleed) * .5), transparent); -webkit-mask-image: linear-gradient(transparent, #000 3rem); mask-image: linear-gradient(transparent, #000 3rem); }
 
 /* scan to join: dark on white whatever the theme, and never under 240px of code */
 #qrDialog { margin: auto; max-width: calc(100% - var(--sp-4)); max-height: calc(100% - var(--sp-4)); border: 0; border-radius: var(--r-3); background: var(--stone-low); color: var(--text); box-shadow: var(--lift-2); }
@@ -226,8 +230,45 @@ svg#qrArt { width: min(22.5rem, 100vw - 4rem, 100dvh - 11rem); height: auto; asp
 #logList span { font: var(--type-label); margin-block: 2px; }
 #logList small { font: var(--type-label); font-size: .8125rem; color: #c5d6dc; }
 #logList .unseen :is(b, small) { color: var(--text-2); }
-#logList svg.rare { width: 76px; height: 50px; flex: none; fill: var(--clear); stroke: none; animation: swim var(--dur-3) var(--ease-out) backwards; animation-delay: inherit; }
-#logList .unseen svg.rare { fill: var(--stroke); }
+/* each depth is a small window into the place; its visitor swims in it */
+#logList svg.rare { box-sizing: border-box; width: 96px; height: 68px; padding: 12px 10px 14px; flex: none; border-radius: var(--r-1); box-shadow: var(--sunk); fill: var(--text); stroke: none; filter: none; animation: swim var(--dur-3) var(--ease-out) backwards; animation-delay: inherit; }
+#logList .unseen svg.rare { fill: var(--abyss); }
+/* 1 shallows: shafts of light and sand */
+#logList li:nth-child(1) svg.rare { background:
+  radial-gradient(90% 30% at 50% 108%, color-mix(in srgb, var(--n5) 65%, var(--deep)) 70%, transparent 72%),
+  linear-gradient(108deg, transparent 20%, color-mix(in srgb, var(--n6) 45%, transparent) 30%, transparent 40%, transparent 52%, color-mix(in srgb, var(--n6) 35%, transparent) 60%, transparent 72%),
+  linear-gradient(color-mix(in srgb, var(--n6) 65%, var(--deep)), color-mix(in srgb, var(--n1) 35%, var(--deep))); }
+/* 2 twilight: the wreck, a tilted hull with its mast */
+#logList li:nth-child(2) svg.rare { background:
+  linear-gradient(var(--abyss), var(--abyss)) 68% 100% / 3px 72% no-repeat,
+  linear-gradient(var(--abyss), var(--abyss)) 66% 40% / 20px 3px no-repeat,
+  conic-gradient(from -76deg at 8% 62%, var(--abyss) 0 62deg, transparent 0),
+  linear-gradient(173deg, transparent 74%, var(--abyss) 75%),
+  linear-gradient(color-mix(in srgb, var(--n1) 45%, var(--deep)), var(--deep)); }
+/* 3 midnight: violet spires with faint veins */
+#logList li:nth-child(3) svg.rare { background:
+  conic-gradient(from -14deg at 18% 30%, var(--abyss) 0 28deg, transparent 0),
+  conic-gradient(from -11deg at 82% 48%, var(--abyss) 0 22deg, transparent 0),
+  conic-gradient(from -16deg at 64% 66%, var(--abyss) 0 32deg, transparent 0),
+  radial-gradient(100% 45% at 50% 100%, color-mix(in srgb, var(--n4) 55%, transparent), transparent),
+  linear-gradient(color-mix(in srgb, var(--n4) 30%, var(--deep)), var(--abyss)); }
+/* 4 abyss: black basalt columns, warm light from below */
+#logList li:nth-child(4) svg.rare { background:
+  linear-gradient(var(--abyss), var(--abyss)) 6% 100% / 12px 52% no-repeat,
+  linear-gradient(var(--abyss), var(--abyss)) 22% 100% / 10px 34% no-repeat,
+  linear-gradient(var(--abyss), var(--abyss)) 82% 100% / 11px 40% no-repeat,
+  linear-gradient(var(--abyss), var(--abyss)) 97% 100% / 12px 62% no-repeat,
+  radial-gradient(80% 55% at 50% 104%, var(--n5), color-mix(in srgb, var(--n5) 25%, transparent) 60%, transparent),
+  linear-gradient(var(--abyss), var(--deep)); }
+/* 5 trench: the sunken city, green columns under a lintel */
+#logList li:nth-child(5) svg.rare { background:
+  linear-gradient(var(--abyss), var(--abyss)) 50% 26% / 86% 5px no-repeat,
+  repeating-linear-gradient(90deg, transparent 0 9px, var(--abyss) 9px 15px, transparent 15px 22px) 50% 100% / 82% 70% no-repeat,
+  radial-gradient(90% 70% at 50% 100%, color-mix(in srgb, var(--n2) 55%, var(--deep)), transparent),
+  var(--abyss); }
+/* not seen yet: the place is the headline, the empty find is the quiet line */
+#logList .unseen small { font: var(--type-strong); color: var(--text); }
+#logList .unseen b { font: var(--type-label); color: var(--text-2); }
 .state > #logList { animation: none; } /* its rows enter one by one instead */
 #logList li { animation: rise var(--dur-3) var(--ease-out) backwards; animation-delay: calc(var(--n) * var(--stagger)); }
 #logList :nth-child(1) { --n: 1; } #logList :nth-child(2) { --n: 2; } #logList :nth-child(3) { --n: 3; } #logList :nth-child(4) { --n: 4; } #logList :nth-child(5) { --n: 5; }
@@ -242,9 +283,8 @@ svg#qrArt { width: min(22.5rem, 100vw - 4rem, 100dvh - 11rem); height: auto; asp
 #roster .say { left: 47%; top: 50%; translate: 0 -50%; } /* between the name and a bot’s buttons */
 #stage > #mySay { align-self: end; margin-bottom: calc(var(--sp-6) + var(--sp-4) + var(--safe-b)); }
 #mySay .say { position: static; translate: none; display: block; padding: var(--sp-1) var(--sp-3); font-size: var(--fs-label); }
-.head, .leaveRow { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
 .head h3 { margin-right: auto; }
-.leaveRow { justify-content: center; }
 [popover]#reactions { position: fixed; inset: auto; margin: 0; width: min(21rem, 100% - 16px); padding: var(--sp-2); border: 0; border-radius: var(--r-3); background: var(--stone-low); box-shadow: var(--lift-2); grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
 #reactions:popover-open { display: grid; animation: tile var(--dur-2) var(--ease-out) backwards; }
 #reactions > .btn { animation: tile var(--dur-2) var(--ease-out) backwards; animation-delay: calc(min(var(--i, 5), 5) * 25ms); }
@@ -279,7 +319,7 @@ body.daily .react { display: none; }
   display: flex; flex-direction: column; gap: var(--sp-3); min-height: 0;
   padding: calc(var(--sp-4) + var(--safe-t)) var(--sp-3) calc(var(--sp-3) + var(--safe-b)) calc(var(--sp-4) + var(--safe-l));
 }
-#rail::before { content: ''; position: absolute; z-index: -1; inset: -32px 0; background: linear-gradient(90deg, rgb(6 11 15 / .88), rgb(6 11 15 / .78) 55%, rgb(6 11 15 / .42) 82%, transparent); }
+#rail::before { content: ''; position: absolute; z-index: -1; inset: -32px 0; background: linear-gradient(90deg, rgb(var(--water) / .88), rgb(var(--water) / .78) 55%, rgb(var(--water) / .42) 82%, transparent); }
 /* the time is the hero, the other three stand quietly on one grid */
 #stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3) var(--sp-2); }
 #stats .time { grid-column: 1 / -1; }
@@ -297,7 +337,7 @@ body.daily .react { display: none; }
 #mine-progress { height: 8px; border-radius: var(--r-pill); background: var(--pressed); box-shadow: var(--sunk); overflow: hidden; flex: none; }
 #mine-progress i { position: relative; display: block; height: 100%; border-radius: inherit; background: var(--clear); transform: translateX(-100%); transition: transform var(--dur-3) var(--ease-out); }
 /* a push of light runs to the front when it grows */
-#mine-progress i::after { content: ''; position: absolute; inset: 0 0 0 auto; width: min(5rem, 100%); border-radius: inherit; background: linear-gradient(90deg, transparent, #fff); opacity: 0; }
+#mine-progress i::after { content: ''; position: absolute; inset: 0 0 0 auto; width: min(5rem, 100%); border-radius: inherit; background: linear-gradient(90deg, transparent, var(--accent), #fff); opacity: 0; }
 #mine-progress i.push::after { animation: push 640ms var(--ease-out); }
 @keyframes push { from { opacity: 0; transform: translateX(-60%); } 35% { opacity: .95; } }
 .tools { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: auto; }
@@ -305,14 +345,14 @@ body.daily .react { display: none; }
 #rivals { display: flex; flex-direction: column; gap: 8px; min-height: 0; margin: 0 -14px 0 -6px; padding: 2px 14px 14px 6px; overflow: hidden auto; scrollbar-width: none; pointer-events: auto; }
 #rivals li {
   --p: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "map name" "map pct" "map pips"; grid-template-rows: auto auto 1fr; flex: none;
-  column-gap: var(--sp-3); padding: 6px var(--sp-2) 13px; border-radius: var(--r-2); background: var(--stone-low); box-shadow: var(--lit-low), 3px 6px 10px var(--drop);
+  gap: 4px var(--sp-3); padding: 6px var(--sp-2) 13px; border-radius: var(--r-2); background: var(--stone-low); box-shadow: var(--lit-low), 3px 6px 10px var(--drop);
 }
 /* how far they are, along the foot of the card: a groove, and what fills it */
 #rivals li::before, #rivals li::after { content: ''; position: absolute; left: var(--sp-2); right: var(--sp-2); bottom: 6px; height: 4px; border-radius: 2px; background: rgb(var(--dark) / .6); }
 #rivals li::after { background: var(--clear); transform: scaleX(var(--p)); transform-origin: left; transition: transform var(--dur-3) var(--ease-out); }
 #rivals canvas { grid-area: map; width: 88px; border-radius: 4px; align-self: center; }
 #rivals .nm { grid-area: name; display: flex; align-items: center; gap: 6px; min-width: 0; font: var(--type-strong); font-size: .875rem; }
-#rivals .nm img { width: 16px; height: 16px; flex: none; }
+#rivals .nm img { width: 20px; height: 20px; flex: none; }
 #rivals .nm b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 #rivals .pct { grid-area: pct; justify-self: start; font: var(--type-number); font-size: 1.375rem; font-variant-numeric: tabular-nums; }
 #rivals li.new { animation: rise var(--dur-3) var(--ease-out) backwards; animation-delay: calc(120ms + min(var(--i, 0), 5) * var(--stagger)); }
@@ -352,20 +392,28 @@ body.daily .react { display: none; }
 
 /* the one word of the moment. The dark behind it is silt in the water: it keeps both lines readable over any board */
 #big { position: relative; align-self: center; max-width: 100%; font: var(--type-poster); line-height: 1; letter-spacing: var(--track-poster); }
-#big span { display: block; text-shadow: .012em .02em 0 rgb(var(--dark) / .55), .02em .06em .12em rgb(var(--dark) / .8); }
+#big > span { display: block; text-shadow: .012em .02em 0 rgb(var(--dark) / .55), .02em .06em .12em rgb(var(--dark) / .8); }
 #big small { position: relative; z-index: 1; display: block; font: var(--type-strong); font-size: clamp(1.125rem, calc(var(--w) * .03), 1.75rem); letter-spacing: 0; margin-top: .6em; color: var(--text); }
 #big:not(:empty)::before { content: ''; position: absolute; z-index: -1; left: 50%; top: 50%; width: calc(var(--w) * 1.25); height: 260%; min-height: 19rem; translate: -50% -50%; background: radial-gradient(closest-side, rgb(5 9 12 / .93), rgb(5 9 12 / .88) 34%, rgb(5 9 12 / .55) 62%, rgb(5 9 12 / .18) 84%, transparent); }
 #big.count span { font-size: calc(min(var(--w) * .8, var(--h) * .54)); line-height: .82; letter-spacing: 0; }
-#big.count small { margin-top: .9em; }
+#big.count small { margin-top: .9em; font: var(--type-headline); font-size: clamp(1.25rem, calc(var(--w) * .035), 2rem); letter-spacing: var(--track-headline); color: var(--accent); }
 #big.count::before { height: 155%; width: calc(max(var(--w), var(--h)) * .95); }
 #big.go span { font-size: calc(min(var(--w) * .36, var(--h) * .4)); }
 #big.boom span { font-size: calc(min(var(--w) * .225, var(--h) * .34, 13rem)); color: var(--mine); }
-#big.clear span { font-size: calc(min(var(--w) * .165, var(--h) * .3, 11rem)); color: var(--clear); }
+/* cut like the title and cast in its own shadow, so it needs no dark water behind it */
+#big.clear > span { font-size: calc(min(var(--w) * .165, var(--h) * .3, 11rem)); color: var(--clear); text-shadow: .008em .012em 0 #56b392, .014em .028em 0 #3a8a6e, .02em .044em 0 #24644e, .026em .06em 0 #143f31, 0 0 .07em rgb(var(--dark)), 0 .03em .2em rgb(var(--dark) / .85), 0 .05em .5em rgb(var(--dark) / .6); }
+#big.clear::before { display: none; }
+#big.clear i { display: inline-block; font-style: normal; }
+#big.clear small { display: inline-flex; gap: var(--sp-6); margin-top: .55em; padding: var(--sp-3) var(--sp-5); border-radius: var(--r-2); background: var(--stone); background-blend-mode: soft-light; box-shadow: var(--slab); font: var(--type-label); font-size: 1rem; color: #c5d6dc; }
+#big.clear small b { display: block; margin-top: 4px; font: var(--type-number); font-size: clamp(1.5rem, calc(var(--w) * .05), 2.5rem); font-variant-numeric: tabular-nums; color: var(--text); }
 /* each runs a little past its own end, so the next one always arrives before it could come back */
 #big.count.in span { animation: beat 1150ms linear; }
 #big.go.in { animation: beat 760ms linear; }
 #big.boom.in { animation: hit 1310ms linear 340ms backwards; } /* the blast first, then the word: it lands when the gas bubble falls in, THUD in js/render.js */
-#big.clear.in { animation: surge var(--dur-3) var(--ease-out); }
+/* the letters come up one after the other, from the side the light on the board comes from, then what I need to know */
+#big.clear.in i { animation: swell 460ms var(--ease-out) backwards; animation-delay: calc(var(--n) * 40ms); }
+#big.clear.in small { animation: rise 360ms var(--ease-out) 260ms backwards; }
+@keyframes swell { from { opacity: 0; transform: translateY(.3em) scale(.9); } }
 
 #callout, #sight, #keys, #watchNote { background: var(--stone); box-shadow: var(--lit), 3px 8px 16px var(--drop); font: var(--type-label); font-weight: 600; }
 #callout { align-self: start; margin-top: calc(var(--sp-3) + var(--safe-t)); padding: var(--sp-2) var(--sp-4); border-radius: var(--r-2); }
@@ -383,7 +431,7 @@ kbd:first-child { margin-left: 0; }
 #result {
   position: relative; align-self: end; margin-bottom: var(--sp-4); width: min(100% - var(--sp-5), 45rem); max-height: calc(100% - var(--sp-5)); overflow: hidden auto; scrollbar-width: none; pointer-events: auto; text-align: left;
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--sp-4); align-items: center; align-content: start;
-  padding: var(--sp-5); border-radius: var(--r-3); background: var(--stone-low); box-shadow: var(--lift-2); animation: surge var(--dur-3) var(--ease-out);
+  --px: var(--sp-5); --pb: var(--sp-5); padding: var(--sp-5) var(--px) var(--pb); border-radius: var(--r-3); background: var(--stone-low); box-shadow: var(--lift-2); animation: surge var(--dur-3) var(--ease-out);
 }
 #result.wait, #result.wait * { animation-play-state: paused !important; }
 #result > img { grid-row: span 2; width: 72px; height: 72px; }
@@ -399,58 +447,73 @@ kbd:first-child { margin-left: 0; }
 #resReplay { grid-area: 1 / 2 / span 2; }
 #resExtra:has(#resCoach:empty):has(#resReplay:not([hidden])) > #resChart { min-height: 17rem; }
 #resExtra:has(#resReplay[hidden]) > * { grid-column: 1 / -1; }
-#resNext { min-height: 1.45em; text-align: center; margin-top: var(--sp-4); font-variant-numeric: tabular-nums; }
+/* the foot of the card: how long it stays, running out along its lower edge */
+#resNext { position: relative; margin: var(--sp-4) calc(-1 * var(--px)) calc(-1 * var(--pb)); padding: var(--sp-3) var(--px) calc(var(--sp-3) + 4px); border-top: 1px solid rgb(var(--edge) / .16); font-variant-numeric: tabular-nums; }
+#resNext::after { content: ''; position: absolute; inset: auto 0 0; height: 4px; background: var(--accent); transform: scaleX(var(--p, 1)); transform-origin: left; transition: transform 120ms linear; }
 
 /* the winning run, with the flag that flew it */
 #resReplay, #runView { flex: none; display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); }
 #resReplay canvas, #runView canvas { aspect-ratio: 14 / 24; } /* playRun sets the true height */
 #resReplay { width: 10.5rem; }
-#runView { width: 12rem; }
+#runView { width: 8.75rem; }
 .runLabel { display: flex; align-items: center; gap: var(--sp-2); font: var(--type-label); color: var(--text-2); white-space: nowrap; }
 .runLabel img { width: 20px; height: 20px; }
-#bRun { flex: none; }
 
-/* podium: finishing order as stacks of stone, what each is known for cut into the front */
+/* podium: finishing order as stacks of stone, what each is known for cut into the front.
+   .finish fills the first look down to the last button, #look lies whole below its edge */
 #podium {
-  position: fixed; inset: 0; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--stroke) transparent; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: var(--sp-5);
-  padding: calc(var(--sp-5) + var(--safe-t)) calc(var(--sp-4) + var(--safe-r)) calc(var(--sp-5) + var(--safe-b)) calc(var(--sp-4) + var(--safe-l));
+  position: fixed; inset: 0; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--stroke) transparent; display: flex; flex-direction: column; align-items: center; gap: var(--sp-4);
+  --top: calc(clamp(1.5rem, 5.5vh, 5rem) + var(--safe-t)); --low: clamp(9.25rem, 21vh, 12rem); --gap: clamp(.75rem, 2.4vh, 1.75rem);
+  padding: var(--top) calc(var(--sp-4) + var(--safe-r)) calc(var(--sp-5) + var(--safe-b)) calc(var(--sp-4) + var(--safe-l));
   background: linear-gradient(rgb(6 11 15 / .05), rgb(6 11 15 / .3) 40%, rgb(6 11 15 / .72) 80%); animation: fade var(--dur-3);
 }
-#winTitle { font: var(--type-poster); font-size: clamp(2rem, 7vw, 4.5rem); letter-spacing: var(--track-poster); line-height: 1; text-align: center; text-shadow: .02em .05em .14em rgb(var(--dark) / .8), 0 0 .4em rgb(var(--dark) / .7); }
-#steps b, #podium .btn.ghost, #resWait { color: var(--text); text-shadow: 0 0 3px rgb(var(--dark)), 0 0 12px rgb(var(--dark)); } /* they stand in lit water, plankton drifts behind them */
+.finish { flex: none; width: 100%; display: flex; flex-direction: column; align-items: center; gap: var(--gap); }
+.finish:has(#bRun:not([hidden])) { min-height: calc(100dvh - var(--top)); padding-bottom: calc(var(--sp-2) + var(--safe-b)); }
+#winTitle { margin-top: auto; font: var(--type-poster); font-size: clamp(2rem, min(7vw, 8vh), 4.5rem); letter-spacing: var(--track-poster); line-height: 1; text-align: center; text-shadow: .02em .05em .14em rgb(var(--dark) / .8), 0 0 .4em rgb(var(--dark) / .7); }
+#steps b, #bRun, #resWait { color: var(--text); text-shadow: 0 0 3px rgb(var(--dark)), 0 0 12px rgb(var(--dark)); } /* they stand in lit water, plankton drifts behind them */
 /* the columns grow out of the ground, the winner's last: whatever is under the line is not there yet */
-#steps { display: flex; align-items: flex-end; justify-content: center; gap: var(--sp-3); width: min(100%, 44rem); position: relative; padding-bottom: 14px; clip-path: inset(-20rem -20rem 0); }
-#steps::after { content: ''; position: absolute; inset: auto -1.5rem 0; height: 14px; border-radius: 4px; background: linear-gradient(90deg, transparent, #3b5665 12%, #4a6877 50%, #294250 88%, transparent); box-shadow: inset 0 2px 0 rgb(150 196 212 / .34); }
-#steps li { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); text-align: center; animation: grow 760ms var(--ease-out) backwards; animation-delay: calc(80ms + var(--i) * 200ms); }
-#steps img { width: 60px; height: 60px; animation: touch 420ms var(--ease-spring) backwards; animation-delay: calc(480ms + var(--i) * 200ms); }
+#steps { display: flex; align-items: flex-end; justify-content: center; gap: var(--sp-3); width: min(100%, 46rem); position: relative; padding-bottom: 14px; clip-path: inset(-20rem -20rem 0); }
+#steps::after { content: ''; position: absolute; inset: auto -1.5rem 0; height: 14px; border-radius: 4px; background: linear-gradient(90deg, transparent, var(--s1) 12%, var(--s1) 50%, var(--s2) 88%, transparent); box-shadow: inset 0 2px 0 rgb(var(--edge) / .34); }
+#steps li:not(.p1) { margin-top: var(--lead, 4rem); } /* however long an award runs, the winner stands higher by this */
+#steps li { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); text-align: center; animation: grow 640ms var(--ease-out) backwards; animation-delay: calc(80ms + var(--i) * 140ms); }
+#steps img { width: 56px; height: 56px; animation: touch 420ms var(--ease-spring) backwards; animation-delay: calc(400ms + var(--i) * 140ms); }
 #steps.set :is(li, img) { animation: none; }
 @keyframes grow { from { transform: translateY(calc(100% + 24px)); } }
 @keyframes touch { from { transform: translateY(-18px) scale(1.12); } 45% { transform: scale(1.08, .92); } }
 #steps b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--type-strong); }
-#steps { --col: clamp(11rem, 52vh - 14rem, 16rem); }
-#steps div { width: 100%; min-height: calc(var(--col) * .66); display: flex; flex-direction: column; align-items: center; padding: var(--sp-4) var(--sp-3); border-radius: var(--r-2) var(--r-2) 0 0; background: linear-gradient(transparent 55%, rgb(var(--dark) / .42)), var(--stone); box-shadow: var(--lit), 8px 0 34px var(--drop); }
-#steps .won { display: flex; align-items: baseline; gap: .5rem; font: var(--type-number); font-size: 2.5rem; font-variant-numeric: tabular-nums; }
+#steps div { width: 100%; min-height: var(--low); display: flex; flex-direction: column; align-items: center; padding: var(--sp-4) var(--sp-4) var(--sp-5); border-radius: var(--r-2) var(--r-2) 0 0; background: linear-gradient(transparent 55%, rgb(var(--dark) / .42)), var(--stone); box-shadow: var(--lit), 8px 0 34px var(--drop); }
+#steps .won { display: flex; align-items: baseline; gap: .5rem; font: var(--type-number); font-size: 2rem; font-variant-numeric: tabular-nums; }
 #steps .won small { font: var(--type-label); font-size: 1rem; }
-#steps .p1 { order: 2; }
-#steps .p1 img { width: 104px; height: 104px; }
-#steps .p1 b { font-size: 1.375rem; }
-#steps .p1 div { min-height: var(--col); background: linear-gradient(transparent 60%, rgb(70 95 106 / .3)), var(--stone-pale); color: var(--on-action); box-shadow: var(--lit-pale), 0 0 44px var(--drop); }
-#steps .p1 .won { font-size: 4rem; }
+#steps .p1 { order: 2; flex-grow: 1.2; align-self: stretch; }
+#steps .p1 img { width: clamp(76px, 11.5vh, 112px); height: auto; }
+#steps .p1 b { font-size: 1.5rem; }
+#steps .p1 div { flex: 1; min-height: calc(var(--low) + 4.5rem); background: linear-gradient(transparent 60%, rgb(70 95 106 / .3)), var(--stone-pale); color: var(--on-action); box-shadow: var(--lit-pale), 0 0 44px var(--drop); }
+#steps .p1 .won { font-size: clamp(3rem, 8vh, 4.5rem); }
 #steps .p2 { order: 1; }
-#steps .p2 div { min-height: calc(var(--col) * .82); }
+#steps .p2 div { min-height: calc(var(--low) + 2rem); }
 #steps .p3 { order: 3; }
 #steps .aw-t, #steps .aw-l { display: block; }
-#steps .aw-t { margin-top: var(--sp-3); font: var(--type-strong); font-size: 1.0625rem; }
-#steps .aw-l { font: var(--type-body); font-size: .9375rem; line-height: 1.4; margin-top: 2px; text-wrap: balance; }
-#rest { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: var(--sp-2); width: min(100%, 44rem); }
+#steps .aw-t { margin-top: var(--sp-3); font: var(--type-strong); }
+#steps .aw-l { font: var(--type-body); font-size: .9375rem; line-height: 1.4; margin-top: 2px; color: #c5d6dc; text-wrap: balance; }
+#steps .p1 .aw-l { color: #33474f; }
+#rest { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: var(--sp-2); width: min(100%, 46rem); }
 #rest:empty { display: none; }
-#rest li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--sp-3); align-items: center; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); background: var(--stone-low); box-shadow: var(--lit-low); font: var(--type-strong); animation: rise var(--dur-3) var(--ease-out) 400ms backwards; }
+#rest li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--sp-3); align-items: center; align-content: center; padding: var(--sp-2) var(--sp-3); border-radius: var(--r-2); background: var(--stone-low); box-shadow: var(--lit-low); font: var(--type-strong); overflow-wrap: anywhere; animation: rise var(--dur-3) var(--ease-out) 400ms backwards; }
 #steps.set ~ #rest li { animation: none; }
 #rest img { width: 32px; height: 32px; grid-row: span 2; }
 #rest small { font: var(--type-label); font-size: .8125rem; color: var(--text-2); }
-#podium > .stack { width: min(100%, 22rem); text-align: center; }
-#pdMines { flex: none; width: min(100%, 26rem); display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--r-3); background: var(--stone-low); box-shadow: var(--lit-low), 3px 8px 18px var(--drop); }
-#pdMines .nav { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); font: var(--type-label); color: var(--text-2); }
+/* one thing to do, and everything else lies quietly in one tray under it */
+.next { display: flex; flex-direction: column; gap: var(--sp-3); width: min(100%, 23rem); margin-bottom: auto; text-align: center; }
+#resWait { padding-block: var(--sp-2); }
+.quiet { display: flex; gap: 2px; padding: 4px; border-radius: 15px; background: var(--stone-low); box-shadow: var(--lit-low), 3px 8px 18px var(--drop); }
+.quiet .btn { min-height: 44px; padding: var(--sp-2); white-space: nowrap; }
+.quiet .btn:not(.icon) { flex: 1 1 auto; }
+#bRun { min-height: 44px; padding-block: var(--sp-2); }
+#look { flex: none; width: min(100%, 46rem); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-5); padding: var(--sp-4) var(--sp-5) var(--sp-5); border-radius: var(--r-3); background: var(--stone-low); box-shadow: var(--lit-low), 3px 8px 18px var(--drop); }
+#look:not(:has(> :not([hidden]))) { display: none; }
+#look:has(> [hidden]) { width: min(100%, 27rem); grid-template-columns: auto; justify-content: center; }
+#pdMines { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
+#pdMines .nav { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-1); font: var(--type-label); color: var(--text-2); text-align: center; text-wrap: balance; }
 
 #netBanner, #toast {
   position: fixed; left: 0; right: 0; margin-inline: auto; width: fit-content; max-width: calc(100% - var(--sp-5)); z-index: 5;
@@ -491,6 +554,26 @@ kbd:first-child { margin-left: 0; }
   #callout ~ #keys { display: none; }
 }
 
+/* the lobby with a code: the name of the screen and the code share a line, so four racers fit without scrolling */
+@media (max-height: 920px) and (min-height: 541px), (max-width: 599px) and (orientation: portrait) {
+  #lobby { --gap: 15px; gap: var(--gap); --row: 4rem; }
+  #lobby:has(.invite:not([hidden])) #lobbyTitle { height: var(--row); display: flex; align-items: center; margin-bottom: calc(-1 * var(--row) - var(--gap)); font-size: 2.125rem; }
+  .code { margin: 0 0 0 9rem; }
+  .code span { height: var(--row); padding: 0; font-size: 2rem; line-height: var(--row); }
+  .invite { gap: var(--sp-4); }
+  .dock { padding-top: var(--sp-3); }
+}
+@media (max-height: 760px) and (min-height: 541px) {
+  #lobby { --gap: 12px; }
+  #lobby:has(.invite:not([hidden])) { padding-top: calc(14px + var(--safe-t)); }
+  .invite { gap: var(--sp-3); }
+  #lobby legend { margin-bottom: var(--sp-1); }
+  #roster li { min-height: 48px; }
+  #lobby .btn.primary { min-height: 54px; }
+  .dock { padding-top: var(--sp-2); }
+}
+@media (max-height: 699px) { #tip { display: none; } }
+
 /* there is room: bigger and calmer */
 @media (min-width: 1280px) and (min-height: 700px) {
   #rail { width: calc(18rem + var(--safe-l)); gap: var(--sp-4); padding-left: calc(var(--sp-5) + var(--safe-l)); padding-top: calc(var(--sp-5) + var(--safe-t)); padding-right: var(--sp-4); padding-bottom: calc(var(--sp-5) + var(--safe-b)); }
@@ -503,16 +586,18 @@ kbd:first-child { margin-left: 0; }
   #rivals:not(:has(> :nth-child(5))) { gap: 12px; }
   #rivals:not(:has(> :nth-child(5))) li { padding: 10px 10px 19px; }
   #rivals:not(:has(> :nth-child(5))) :is(li::before, li::after) { left: 10px; right: 10px; bottom: 8px; height: 5px; }
-  #rivals:not(:has(> :nth-child(5))) canvas { width: 104px; }
+  #rivals:not(:has(> :nth-child(5))) canvas { width: 100px; }
+  #rivals:not(:has(> :nth-child(5))) .nm img { width: 24px; height: 24px; }
   #rivals:not(:has(> :nth-child(5))) .pct { font-size: 1.75rem; }
   #rivals:not(:has(> :nth-child(5))) .pips { align-self: end; }
 }
 
 /* six or seven rivals on a laptop: every card stays in sight */
-@media (min-width: 1100px) and (max-height: 860px) {
+@media (min-width: 1100px) and (max-height: 940px) {
   #rivals:has(> :nth-child(6)) { gap: 6px; }
   #rivals:has(> :nth-child(6)) canvas { width: 64px; }
-  #rivals:has(> :nth-child(6)) .pct { font-size: 1.0625rem; }
+  #rivals:has(> :nth-child(6)) li { grid-template: "map name name" auto "map pct pips" 1fr / auto minmax(0, 1fr) auto; align-items: center; row-gap: 3px; padding: 5px var(--sp-2) 12px; }
+  #rivals:has(> :nth-child(6)) .pct { font-size: 1.125rem; }
   #rivals:has(> :nth-child(6)) .nm { font-size: .8125rem; line-height: 1.2; }
   #rivals:has(> :nth-child(6)) .pips i { width: 7px; height: 7px; }
 }
@@ -521,28 +606,26 @@ kbd:first-child { margin-left: 0; }
   #rail:has(#rivals > :nth-child(6)) { gap: var(--sp-3); padding-top: var(--sp-4); }
   #rail:has(#rivals > :nth-child(6)) #stats { row-gap: 6px; }
   #rail:has(#rivals > :nth-child(6)) .time dd { font-size: 3rem; }
+  #rivals:has(> :nth-child(6)) li { padding-block: 4px 11px; }
+}
+
+/* below the cards the water clears, so the place shows through */
+@media (min-width: 1100px) {
+  #rail::before { -webkit-mask-image: linear-gradient(#000 62%, rgb(0 0 0 / .25) 78%); mask-image: linear-gradient(#000 62%, rgb(0 0 0 / .25) 78%); }
 }
 
 /* the menu on a short laptop: down to the last button */
 @media (min-width: 600px) and (min-height: 541px) and (max-height: 760px) {
   .panel { gap: var(--sp-4); padding-top: calc(var(--sp-5) + var(--safe-t)); }
-  #tip { display: none; } /* it would lie half under the dock */
   .mast h1 { font-size: min(8.4vw, 3.75rem); }
   .mast p { margin-top: var(--sp-4); }
+  #podium { --low: 7.5rem; --gap: .75rem; --lead: 2.5rem; }
 }
 
-/* the podium on a laptop: lower steps and the two buttons side by side, so nothing is below the edge */
-@media (min-width: 900px) and (min-height: 541px) and (max-height: 920px) {
-  #podium { gap: var(--sp-4); padding-block: var(--sp-4); }
-  #winTitle { font-size: 3.5rem; }
-  #steps img { width: 52px; height: 52px; }
-  #steps .p1 img { width: 76px; height: 76px; }
-  #steps div { padding-block: var(--sp-3); }
-  #steps .p2 div { min-height: calc(var(--col) * .9); }
-  #steps .p1 .won { font-size: 3rem; }
-  #podium > .stack { width: min(100%, 32rem); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
-  #rest:has(> :nth-child(3)) { width: min(100%, 60rem); }
-  #podium > .stack > :not(.btn) { grid-column: 1 / -1; }
+/* a full room on the podium: five more names in one row */
+#rest:has(> :nth-child(3)) span { display: none; }
+@media (min-width: 900px) and (min-height: 541px) {
+  #rest:has(> :nth-child(3)) { grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); width: min(100%, 76rem); }
 }
 
 /* narrower rails: rivals two abreast, map above the number */
@@ -574,20 +657,27 @@ kbd:first-child { margin-left: 0; }
   /* one under the other: seven fit, and the name has the width */
   #rivals { display: flex; gap: 3px; margin-top: -2px; padding-bottom: 2px; }
   #rivals canvas { width: auto; max-width: 100%; height: 30px; justify-self: center; }
-  #rivals li { flex: none; grid-template: "map name" 15px "map pct" 15px / 44px minmax(0, 1fr); justify-items: start; gap: 0 6px; padding: 2px 4px 5px; border-radius: var(--r-1); }
+  #rivals li { flex: none; grid-template: "map name" 15px "map pct" 15px / 44px minmax(0, 1fr); justify-items: start; gap: 3px 6px; padding: 3px 4px 6px; border-radius: var(--r-1); }
   #rivals li::before, #rivals li::after { left: 4px; right: 4px; bottom: 1px; height: 3px; }
-  #rivals .nm img { position: absolute; left: 3px; top: 3px; }
+  #rivals .nm img { position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; }
   #rivals .pct { justify-self: start; }
   #rivals .say { left: auto; right: -5px; top: auto; bottom: 0; translate: none; }
   #rivals li.lead { box-shadow: var(--lit), 0 2px 0 var(--side); }
   #rivals .pips { display: none; }
   #rivals .pct, #rivals .nm { line-height: 1.15; font-size: .8125rem; }
+  /* six or seven: one line each, as tall as the room allows, and the name has it all */
+  #rivals:has(> :nth-child(6)) { flex: 1; gap: 4px; margin-right: -10px; padding: 2px 2px 0 6px; }
+  #rivals:has(> :nth-child(6)) li { flex: 1 1 26px; max-height: 44px; grid-template: "name pct" 1fr / minmax(0, 1fr) auto; align-items: center; column-gap: 4px; padding: 0 5px 3px; }
+  #rivals:has(> :nth-child(6)) canvas { display: none; }
+  #rivals:has(> :nth-child(6)) .nm { gap: 5px; }
+  #rivals:has(> :nth-child(6)) .nm img { position: static; width: 18px; height: 18px; }
   #mode { --step: 0 calc(100% + var(--sp-2)); display: flex; flex-direction: column; gap: var(--sp-2); position: absolute; --edge: right; pointer-events: auto; left: auto; margin: 0; right: calc(var(--sp-2) + var(--safe-r)); bottom: var(--sp-3); width: 4.75rem; }
   #mode button { flex-direction: column; gap: 2px; min-height: 68px; font-size: var(--fs-label); }
   #mode #bZoom { flex: none; min-height: 48px; }
   @media (pointer: coarse) { #mode { left: auto; } #stage { right: 5.5rem; } }
   @media (pointer: fine) { #mode { display: none; } }
   .tools { position: fixed; right: calc(var(--sp-2) + var(--safe-r)); top: calc(var(--sp-2) + var(--safe-t)); margin: 0; flex-direction: column; }
+  .panel > .racers { flex: none; } /* no room for a list of its own: the whole lobby scrolls */
   .panel { gap: var(--sp-2); padding: calc(var(--sp-3) + var(--safe-t)) calc(var(--sp-4) + var(--bleed)) calc(var(--sp-2) + var(--safe-b)) calc(var(--sp-5) + var(--safe-l)); --bleed: 6rem; }
   .mast h1 { font-size: 2.375rem; }
   .mast h1 span { display: inline; }
@@ -607,7 +697,7 @@ kbd:first-child { margin-left: 0; }
   .dock::before { -webkit-mask-image: linear-gradient(transparent, #000 2.25rem); mask-image: linear-gradient(transparent, #000 2.25rem); }
   .dock > #bStart { flex: 1; }
   .dock .howto { display: none; }
-  #result { margin-bottom: 6px; width: min(100% - var(--sp-4), 42rem); max-height: calc(100% - var(--sp-3)); padding: var(--sp-3) var(--sp-4); column-gap: var(--sp-3); }
+  #result { margin-bottom: 6px; width: min(100% - var(--sp-4), 42rem); max-height: calc(100% - var(--sp-3)); --px: var(--sp-4); --pb: var(--sp-3); padding-top: var(--sp-3); column-gap: var(--sp-3); }
   #result > img { width: 44px; height: 44px; }
   #result h2 { font-size: 1.25rem; }
   #resText { font-size: var(--fs-label); margin-top: 0; }
@@ -621,21 +711,26 @@ kbd:first-child { margin-left: 0; }
   #resCoach .rc-board { width: 104px; height: auto; }
   #resCoach .rc-coach-line { flex-basis: 96px; font: var(--type-label); }
   #resReplay { grid-area: auto; width: 5.5rem; align-items: flex-end; }
-  #resNext { margin-top: var(--sp-2); }
-  #podium { gap: var(--sp-3) var(--sp-5); flex-direction: row; flex-wrap: wrap; align-content: safe center; justify-content: center; padding-top: calc(var(--sp-3) + var(--safe-t)); }
-  #winTitle { width: 100%; font-size: 1.75rem; }
-  #steps { width: 30rem; gap: var(--sp-2); }
+  #resNext { margin-top: var(--sp-2); padding-block: 5px 9px; }
+  #podium { --top: calc(var(--sp-3) + var(--safe-t)); --low: 6.75rem; --lead: 1.5rem; }
+  .finish { display: grid; grid-template: auto 1fr 1fr auto / minmax(0, 31rem) 17rem; justify-content: center; gap: var(--sp-2) var(--sp-5); }
+  #winTitle { grid-column: 1 / -1; margin: 0; font-size: 1.75rem; }
+  #steps { grid-row: 2 / span 2; align-self: end; gap: var(--sp-2); }
   #steps li { gap: var(--sp-1); }
   #steps img, #steps .p1 img { width: 40px; height: 40px; }
   #steps .p1 b { font-size: 1rem; }
-  #steps { --col: 10.5rem; }
-  #steps div { padding: var(--sp-2); }
+  #steps div { padding: var(--sp-2) var(--sp-3) var(--sp-3); }
+  #steps .p1 div { min-height: calc(var(--low) + 3rem); }
+  #steps .p2 div { min-height: calc(var(--low) + 1.5rem); }
   #steps .won { font-size: 1.5rem; }
   #steps .p1 .won { font-size: 2rem; }
   #steps .aw-t { margin-top: var(--sp-1); font-size: .9375rem; }
   #steps .aw-l { font-size: .8125rem; line-height: 1.3; }
-  #podium > .stack { width: 14rem; }
-  #rest { order: 5; }
+  .next { grid-area: 2 / 2; align-self: end; margin: 0; }
+  .quiet .btn { font-size: var(--fs-label); }
+  #bRun { grid-area: 3 / 2; align-self: start; padding-inline: 0; }
+  #rest { grid-area: 4 / 1 / auto / -1; width: 100%; }
+  #rest:has(> :nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #qrDialog .sheet { grid-template-columns: auto auto; align-items: center; column-gap: var(--sp-5); }
   svg#qrArt { grid-row: span 2; width: min(22.5rem, 100dvh - 3.5rem); }
   .qr-code { align-self: end; }
@@ -652,11 +747,14 @@ kbd:first-child { margin-left: 0; }
   .mast h1 { font-size: 11.6vw; }
   .mast h1 span { display: inline; }
   .mast p { margin-top: var(--sp-3); font-size: 1.0625rem; }
-  #lobby { top: 8dvh; padding-top: 3.75rem; gap: 14px; background: linear-gradient(transparent, rgb(6 11 15 / .8) 3.5rem, rgb(6 11 15 / .94) 6rem); } /* it scrolls, so its water closes sooner */
+  #roster li { min-height: 48px; }
+  .invite .pair { flex-wrap: nowrap; gap: var(--sp-2); }
+  .invite .btn { flex: 1 1 auto; padding-inline: var(--sp-2); font-size: var(--fs-label); }
+  #lobby { top: 8dvh; padding-top: 3.75rem; --gap: 12px; background: linear-gradient(transparent, rgb(6 11 15 / .8) 3.5rem, rgb(6 11 15 / .94) 6rem); } /* it scrolls, so its water closes sooner */
   .dock::before { inset: -1.5rem calc(-1 * var(--sp-4)) 0; background: var(--abyss); }
   #lobbyTitle { font-size: 2.25rem; }
   #rail { bottom: auto; right: 0; width: auto; --edge: top; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-1) var(--sp-2); padding: calc(var(--sp-2) + var(--safe-t)) var(--sp-2) var(--sp-2); }
-  #rail::before { inset: -32px 0 0; background: linear-gradient(rgb(6 11 15 / .92), rgb(6 11 15 / .8) 45%, rgb(6 11 15 / .5) 78%, transparent); }
+  #rail::before { inset: -32px 0 0; background: linear-gradient(rgb(var(--water) / .92), rgb(var(--water) / .8) 45%, rgb(var(--water) / .5) 78%, transparent); }
   #stats { display: flex; justify-content: start; gap: var(--sp-2); align-items: end; }
   #stats dt { font-size: .8125rem; }
   #stats dd { font-size: .9375rem; }
@@ -673,12 +771,20 @@ kbd:first-child { margin-left: 0; }
   #rivals .pips { display: none; }
   #rivals .pct { font-size: 1rem; }
   #rivals .nm { font-size: .8125rem; gap: 2px; }
-  #rivals .nm img { position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; }
+  #rivals .nm img { position: absolute; left: 3px; top: 3px; }
+  /* five to seven: two rows, without the little boards, so every name can be read */
+  #rivals:has(> :nth-child(5)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+  #rivals:has(> :nth-child(7)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #rivals:has(> :nth-child(5)) li { max-width: none; grid-template: "name" auto "pct" auto / minmax(0, 1fr); gap: 2px; padding: 4px 4px 9px; }
+  #rivals:has(> :nth-child(5)) canvas { display: none; }
+  #rivals:has(> :nth-child(5)) .nm img { left: 4px; top: auto; bottom: 10px; width: 18px; height: 18px; }
+  #rivals:has(> :nth-child(5)) .nm { justify-self: start; }
+  #rivals:has(> :nth-child(5)) .pct { justify-self: end; }
   #stage { left: 0; top: 9rem; }
   #mode { left: var(--sp-4); }
   /* the switch does nothing now: the card may lie over its place */
   #result {
-    position: fixed; left: 10px; right: 10px; bottom: calc(10px + var(--safe-b)); margin: 0; width: auto; max-width: none; max-height: calc(100dvh - var(--t) - 14px); padding: var(--sp-4) var(--sp-4) var(--sp-3); column-gap: var(--sp-3);
+    position: fixed; left: 10px; right: 10px; bottom: calc(10px + var(--safe-b)); margin: 0; width: auto; max-width: none; max-height: calc(100dvh - var(--t) - 14px); --px: var(--sp-4); --pb: var(--sp-3); padding-top: var(--sp-4); column-gap: var(--sp-3);
   }
   #hud:has(#result:not([hidden])) #mode { visibility: hidden; }
   #result > img { width: 56px; height: 56px; }
@@ -688,34 +794,42 @@ kbd:first-child { margin-left: 0; }
   #resTime { grid-area: 1 / 3; font-size: 2rem; }
   #result h2 { align-self: center; }
   #resExtra { gap: var(--sp-3); margin-top: var(--sp-3); }
-  #resNext { margin-top: var(--sp-3); }
+  #resNext { margin-top: var(--sp-3); padding-block: var(--sp-2) calc(var(--sp-2) + 4px); }
   #resExtra > #resChart { grid-column: 1 / -1; }
   #resExtra > #resReplay { grid-area: 2 / 2; width: 6rem; align-items: flex-end; }
   #resExtra:has(#resCoach:empty):has(#resReplay:not([hidden])) > #resChart { grid-column: 1; min-height: 13.5rem; }
   #resExtra:has(#resCoach:empty) > #resReplay { grid-row: 1; width: 7.25rem; }
-  #podium { gap: var(--sp-4); padding-inline: 10px; }
+  #podium { padding-inline: 10px; --low: 9rem; --lead: 3.25rem; }
   #winTitle { font-size: 9vw; }
   #steps { gap: 6px; }
-  #steps img { width: 52px; height: 52px; }
-  #steps .p1 img { width: 84px; height: 84px; }
-  #steps .p1 b { font-size: 1.0625rem; }
-  #steps { --col: 12rem; }
-  #steps div { padding: var(--sp-2) 6px var(--sp-3); }
-  #steps .won { font-size: 1.75rem; }
+  #steps .p1 img { width: 84px; }
+  #steps .p1 b { font-size: 1.125rem; }
+  #steps .p1 { flex-grow: 1.1; }
+  #steps div { padding: var(--sp-2) var(--sp-2) var(--sp-4); }
+  #steps .won { font-size: 1.625rem; }
   #steps .p1 .won { font-size: 2.75rem; }
   #steps .aw-t { font-size: .9375rem; }
   #steps .aw-l { font-size: .8125rem; line-height: 1.3; }
   /* a full room: one line each, so the buttons stay in sight */
-  #rest:has(> :nth-child(3)) { gap: 6px; }
-  #podium:has(#rest > :nth-child(3)) #steps { --col: 10rem; }
-  #rest:has(> :nth-child(3)) li { padding: 5px var(--sp-3); }
-  #rest:has(> :nth-child(3)) small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #rest:has(> :nth-child(3)) { gap: 5px; }
+  #podium:has(#rest > :nth-child(3)) { --low: 8rem; --gap: .75rem; --top: calc(1.75rem + var(--safe-t)); }
+  #podium:has(#rest > :nth-child(3)) .p1 img { width: 68px; }
+  #rest:has(> :nth-child(3)) li { grid-template-columns: auto minmax(0, 1fr) auto; padding: 5px var(--sp-3); }
+  #rest:has(> :nth-child(3)) img { width: 28px; height: 28px; }
+  /* the numbers and the run side by side, the sentence under both */
+  #look { gap: var(--sp-3) var(--sp-4); padding: var(--sp-3) var(--sp-3) var(--sp-4); }
+  #look :is(#pdMines, #mineCard, .rc-coach) { display: contents; }
+  #look .rc-coach-line { grid-column: 1 / -1; }
+  #look:not(:has(> [hidden])) > #runView { grid-area: 1 / 2 / span 2; }
+  #runView { width: 6.75rem; align-items: flex-end; }
 }
 /* short phones: the whole menu in one look, down to the last button */
 @media (max-width: 599px) and (max-height: 700px) and (orientation: portrait) {
   .panel { top: 7dvh; padding-top: 4rem; gap: var(--sp-3); }
   #stage:has(#result:not([hidden])) #callout { display: none; } /* no room over the card, and it says the same */
-  #lobby { top: 2dvh; gap: 10px; }
+  #lobby { top: 2dvh; --gap: 10px; }
+  #resExtra { gap: var(--sp-2); margin-top: var(--sp-2); }
+  #resNext { margin-top: var(--sp-2); padding-block: 5px 9px; }
 }
 @media (max-width: 380px) and (orientation: portrait) {
   #stats { gap: 6px; }

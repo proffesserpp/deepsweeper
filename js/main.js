@@ -1,6 +1,6 @@
 import { SIZES, makeBoard, createField, act, progress, packOpen, unpackOpen, deduce } from './board.js';
 import { SKILLS } from './bots.js';
-import { WINS, RESTART, MAX_PLAYERS, COUNTDOWN, createHost, raceEvents } from './race.js';
+import { WINS, RESTART, OVER, MAX_PLAYERS, COUNTDOWN, createHost, raceEvents } from './race.js';
 import { hostRoom, joinRoom } from './net.js';
 import { lock, isVoice } from './seat.js';
 import { BOT_NAMES, TIPS, DEPTHS, REACTIONS, SIGHTINGS, awardLine, callout, coachLine } from './content.js';
@@ -122,6 +122,7 @@ const bed = () => audio.scene({ depth, heat });
 function setDepth(level, dive = false) {
   if (level === depth && !dive) return;
   depth = level;
+  document.documentElement.dataset.depth = level; // tokens.css: the light of each depth
   renderer?.setDepth(level, { dive });
   bed();
 }
@@ -187,9 +188,9 @@ function setScreen(name) {
   if (name === 'race') mines.length = 0;
   if (name === 'menu' || name === 'lobby') { demo = null; setHeat(0); setDepth(1); }
   if (name === 'podium') setHeat(0);
-  if (name === 'race') { story?.close(); canvas.focus({ preventScroll: true }); showKeys(); }
+  if (name === 'race') { story?.close(); canvas.focus({ preventScroll: true }); }
   if (name === 'lobby') { $('#tip').textContent = pick(TIPS); $('#lobbyTitle').focus({ preventScroll: true }); offerStory(); }
-  if (name === 'podium') { story?.close(); $('#winTitle').focus({ preventScroll: true }); }
+  if (name === 'podium') { story?.close(); $('#podium').scrollTop = 0; $('#winTitle').focus({ preventScroll: true }); }
   measure();
 }
 
@@ -389,6 +390,8 @@ function newRace(v) {
   if (r.phase !== 'countdown' && r.phase !== 'go' || r.phase === 'go' && r.t > (L.sight + 5) * 1000) L.sight = null;
   $('#sight').hidden = true;
   $('#watchNote').hidden = mine;
+  // while the board is dealt, before every race until I have flagged once; at Go nothing may lie over a tile
+  $('#keys').hidden = !mine || r.phase !== 'countdown' || !!load('sweep-keys') || !matchMedia('(pointer: fine)').matches;
   big('');
   buildRivals(v);
   $('#mySay').dataset.who = myId();
@@ -430,8 +433,12 @@ function resume(v, me) {
   updateMine();
 }
 
+// What the hand feels. Nothing when the sound is off or motion is unwelcome.
+const buzz = (pattern) => { if (!muted && !calm.matches) navigator.vibrate?.(pattern); };
+
 function play(type, i) {
   if (!L?.field || view?.race?.phase !== 'go' || L.boomAt || L.ms) return;
+  const chord = L.field.open[i];
   const events = act(L.board, L.field, type, i);
   for (const ev of events) {
     // the clear that wins the match is the bigger one
@@ -442,14 +449,15 @@ function play(type, i) {
       if (now - openAt < 2000) flow = Math.min(1, flow + 0.12);
       openAt = now;
       audio.play('open', Math.min(1, ev.cells.length / 30), flow);
+      if (ev.cells.length > 9) buzz(12); else if (chord) buzz(10);
     }
-    else if (ev.type === 'flag') audio.play(ev.on ? 'flag' : 'unflag');
+    else if (ev.type === 'flag') { audio.play(ev.on ? 'flag' : 'unflag'); buzz(8); save('sweep-keys', '1'); }
     else if (ev.type === 'nope') audio.play('nope');
     else if (ev.type === 'boom') {
       audio.play('boom');
       noteBoom(ev.i);
       flow = 0;
-      if (!muted) navigator.vibrate?.([30, 40, 60]);
+      buzz([30, 40, 60]);
       L.boomAt = performance.now() + RESTART;
       // written down now, so a refresh cannot undo the boom
       Object.assign(keep, { seed: L.seed, k: L.k + 1, flags: [] });
@@ -462,14 +470,15 @@ function play(type, i) {
     } else if (ev.type === 'clear') {
       L.ms = Math.max(1, Math.round(performance.now() - L.goAt));
       audio.play('clear');
-      let note = clock(L.ms);
+      buzz([12, 70, 12, 70, 26]);
+      let best = false;
       if (mode === 'daily') finishDaily();
       else {
         const had = log.best(view.size);
-        if (log.cleared(view.size, L.ms) && had) { audio.play('best'); note += ', new best'; }
+        best = log.cleared(view.size, L.ms) && !!had;
+        if (best) audio.play('best');
       }
-      big('Cleared', 'clear', 0, note);
-      $('#live').textContent = `Cleared in ${note}`;
+      cleared(i, best);
     }
   }
   updateMine();
@@ -507,6 +516,28 @@ function big(message, cls = '', ms = 0, sub = '') {
   if (ms) big.t = setTimeout(() => { b.hidden = true; }, ms);
 }
 
+// The word runs over the board with the light, from the side of the last tile: then my time, and my place among who is through.
+function cleared(last, best) {
+  const word = 'Cleared', facts = [[best ? 'New best' : 'Time', clock(L.ms)]];
+  if (mode !== 'daily') facts.push(['Place', ordinal(1 + view.race.runners.filter((r) => r.id !== myId() && r.ms).length)]);
+  big(word, 'clear', 0, ' ');
+  const [top, sub] = $('#big').children, stage = $('#stage').getBoundingClientRect();
+  const right = renderer?.rectOf(last).x > stage.left + stage.width / 2;
+  top.setAttribute('aria-hidden', 'true'); // #live says it in one word
+  top.replaceChildren(...[...word].map((ch, n) => {
+    const letter = el('i', '', ch);
+    letter.style.setProperty('--n', right ? word.length - 1 - n : n);
+    return letter;
+  }));
+  sub.replaceChildren(...facts.map(([label, value]) => {
+    const fact = el('span', '', label), b = el('b');
+    digits(b, value);
+    fact.append(b);
+    return fact;
+  }));
+  $('#live').textContent = `Cleared in ${clock(L.ms)}${best ? ', new best' : ''}`;
+}
+
 function say(line) {
   const c = $('#callout');
   c.textContent = line;
@@ -516,12 +547,6 @@ function say(line) {
   say.t = setTimeout(() => { c.hidden = true; }, 2600);
 }
 
-function showKeys() {
-  if (load('sweep-keys') || !matchMedia('(pointer: fine)').matches) return;
-  save('sweep-keys', '1');
-  $('#keys').hidden = false;
-  setTimeout(() => { $('#keys').hidden = true; }, 8000);
-}
 
 /* ---------- what gave the mine away ---------- */
 
@@ -721,10 +746,19 @@ function stopReplays() {
   $('#resReplay').hidden = true;
 }
 
-async function playInto(box, run) {
+async function playInto(box, run, still = calm.matches) {
   const m = await replayModule();
   if (!m || box.hidden) return;
-  replays.push(m.playRun(box.querySelector('canvas'), run, { still: calm.matches }));
+  replays.push(m.playRun(box.querySelector('canvas'), run, { still }));
+}
+
+// On the podium it lies there finished until somebody asks for it.
+function podiumRun(run, still) {
+  stopReplays();
+  const box = $('#runView'), flag = view.roster.find((p) => p.id === view.race.winner)?.flag ?? FLAGS[0].id;
+  box.querySelector('canvas').style.aspectRatio = `${SIZES[run.size].w} / ${SIZES[run.size].h}`;
+  box.querySelector('img').src = flagImage(flag, 96);
+  playInto(box, { ...run, flag }, still);
 }
 
 // Only where it pushes nothing off the card: the replay goes before the chart does.
@@ -736,15 +770,15 @@ function replayResult(id, flag) {
   box.querySelector('img').src = flagImage(flag, 96);
   box.hidden = false;
   // not scrollHeight: that counts the entrance animation too
-  if (last.offsetTop + last.offsetHeight > card.clientHeight) box.hidden = true;
+  if (last.offsetTop + last.offsetHeight > card.clientHeight + 1) box.hidden = true;
   else playInto(box, { ...run, flag });
 }
 
 let podiumKey = '';
 function showPodium(v, entering) {
   const run = recorder?.run(v.race?.winner);
-  $('#bRun').hidden = !run;
-  if (entering) $('#runView').hidden = true;
+  $('#bRun').hidden = $('#runView').hidden = !run;
+  if (entering && run) podiumRun(run, true);
   const key = JSON.stringify([mode, v.roster.map((p) => [p.id, p.name, p.flag, p.wins, p.away]), v.awards]);
   if (!entering && key === podiumKey) return;
   podiumKey = key;
@@ -772,7 +806,7 @@ function showPodium(v, entering) {
   $('#rest').replaceChildren(...ranked.slice(3).map((p) => {
     const li = el('li', p.away ? 'away' : '', `${p.name}, ${p.wins} ${wins(p)}${p.away ? ', away' : ''}`), a = awards.get(p.id);
     li.prepend(badge(p.flag));
-    if (a) li.append(el('small', '', `${a.title}. ${a.line}`));
+    if (a) { li.append(el('small', '', a.title)); li.lastChild.append(el('span', '', `. ${a.line}`)); } // a full room shows only the title
     li.dataset.who = p.id;
     return li;
   }));
@@ -835,10 +869,11 @@ function renderLobby(v) {
     }
     return li;
   });
-  flip(() => [...$$('#roster li:not([inert])'), $('#bAddBot')], () => {
+  flip(() => [...$$('#roster li:not([inert])')], () => {
     $('#roster').replaceChildren(...rows);
-    $('#bAddBot').hidden = !boss || v.roster.length >= MAX_PLAYERS;
+    if (here.size) rows.filter((li) => li.classList.contains('new')).at(-1)?.scrollIntoView({ block: 'nearest' }); // a full room scrolls inside its list
   });
+  $('#bAddBot').hidden = !boss || v.roster.length >= MAX_PLAYERS;
   for (const [li, top] of left) {
     li.classList.remove('new');
     delete li.dataset.who;
@@ -1011,6 +1046,7 @@ async function showLog() {
     return li;
   }));
   const t = log.totals();
+  $('#logTotals').hidden = !t.races;
   const n = (value, one, many = `${one}s`) => `${value} ${value === 1 ? one : many}`;
   const times = Object.keys(SIZES).filter((size) => log.best(size)).map((size) => `${size} ${clock(log.best(size))}`);
   roll($('#logTotals'), 100, (p) => `${['race', 'win', 'boom', 'clear'].map((w) => n(Math.round(t[`${w}s`] * p / 100), w)).join(', ')}.`, 600);
@@ -1241,6 +1277,7 @@ function onView(v) {
       if (n !== L.count && L.field) { L.count = n; renderer?.pulse?.(n === 1 ? 1 : 0.7); audio.play('pulse'); big(String(n), 'count', 0, mode === 'daily' ? `Daily dive #${log.daily(daily.date).number}` : depthName()); audio.play('tick'); }
     }
     if (r.phase !== L.phase) {
+      $('#keys').hidden ||= r.phase !== 'countdown';
       if (r.phase === 'go' && L.field) { L.goAt = performance.now() - (mode === 'daily' ? daily.base : 0); big('Go', 'go', 700); audio.play('go'); $('#live').textContent = 'Go'; saveDive(); }
       if (r.phase === 'over') { L.boomAt = 0; showResult(v); logRace(v); }
       L.phase = r.phase;
@@ -1249,7 +1286,8 @@ function onView(v) {
     if (r.phase === 'go' && mode !== 'daily' && L.goAt) L.goAt = Math.min(L.goAt, performance.now() - r.t);
     if (r.phase === 'over') {
       const last = v.roster.some((p) => p.wins >= WINS);
-      text('#resNext', `${last ? 'Final standings' : 'Next race'} in ${Math.ceil(r.t / 1000)}`);
+      text('#resNext span', `${last ? 'Final standings' : 'Next race'} in ${Math.ceil(r.t / 1000)}`);
+      $('#resNext').style.setProperty('--p', r.t / OVER);
     }
   }
   for (const ev of events) {
@@ -1673,12 +1711,10 @@ on('#bRaceGhost', () => { if (pending) startDaily(pending); });
 on('#bOwn', raceOwnGhost);
 on('#bDare', challenge);
 on('#bRun', () => {
-  const run = recorder?.run(view?.race?.winner), box = $('#runView');
+  const run = recorder?.run(view?.race?.winner);
   if (!run) return;
-  stopReplays();
-  box.hidden = false;
-  box.scrollIntoView({ block: 'nearest' });
-  playInto(box, { ...run, flag: view.roster.find((p) => p.id === view.race.winner)?.flag });
+  $('#look').scrollIntoView({ block: 'nearest', behavior: calm.matches ? 'auto' : 'smooth' });
+  podiumRun(run);
 });
 on('#bBots', () => { leave(); solo(); });
 on('.back', () => { forgetSeat(); leave(); });
@@ -1687,7 +1723,7 @@ on('#mOpen', () => setMode('open'));
 on('#mFlag', () => setMode('flag'));
 on('#bZoom', () => { renderer?.setZoom(renderer.zoom() > 1.001 ? 1 : 2); paintZoom(); });
 on('#bLog', showLog);
-addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented) $('#menu:not([hidden]) [data-v="log"]:not([hidden]) .back')?.click(); }); // defaultPrevented: it closed the story
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented) $('#menu:not([hidden]) [data-v]:not([hidden]) .back')?.click(); }); // defaultPrevented: it closed the story
 on('#bAddBot', () => { host?.addBot(); sync(); if ($('#bAddBot').hidden) $('#bStart').focus(); });
 for (const r of $$('#sizes input')) r.addEventListener('change', () => { host?.setSize(r.value); save('sweep-size', r.value); sync(); });
 const start = () => {
